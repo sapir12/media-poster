@@ -1,0 +1,39 @@
+# Media Poster
+
+Posts media from folders to Instagram and YouTube on a schedule. Windows. No LLM at runtime.
+The web UI is the only place you work: upload files, pick options in a wizard, watch the queue.
+
+Status: in development. Step 1 of 8 is done (store, `plan` job, crop/pad rule). See [DESIGN.md](DESIGN.md) §17.
+
+## Install (when the first release is out)
+
+```powershell
+irm https://github.com/sapir12/media-poster/releases/latest/download/install.ps1 | iex
+```
+
+Then follow the **Setup** page. You need your own Meta app and Google project (DESIGN.md §14).
+
+## Develop
+
+Needs Node ≥ 22.13 and ffmpeg on `PATH`.
+
+```powershell
+npm install
+```
+```powershell
+npm test
+```
+```powershell
+npm run check
+```
+```powershell
+npm run plan
+```
+
+## How it works
+
+1. Each post is a folder `YYYY-MM-DD_HHMMSS-NN[_slug]` with media files and a `README.md`.
+2. `plan` turns each folder into one config per platform (`.out/instagram.json`, `.out/youtube.json`).
+3. `publish` posts the next folder in each queue when that queue's time slot is due.
+
+Full design: [DESIGN.md](DESIGN.md).
