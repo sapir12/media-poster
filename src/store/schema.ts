@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS post (
   queue_pos     REAL,
   published_at  TEXT,
   updated_at    TEXT NOT NULL,
+  publish_sent_at TEXT,
   PRIMARY KEY (profile, group_id, platform)
 );
 
@@ -25,3 +26,8 @@ CREATE TABLE IF NOT EXISTS event (
   at TEXT, profile TEXT, group_id TEXT, platform TEXT, level TEXT, message TEXT
 );
 `;
+
+// Columns added after the first release: [user_version, SQL].
+export const MIGRATIONS: [number, string][] = [
+  [1, 'ALTER TABLE post ADD COLUMN publish_sent_at TEXT'],
+];

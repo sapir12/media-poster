@@ -9,6 +9,7 @@
   "scripts": {
     "serve": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts serve",
     "plan": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts plan",
+    "publish": "node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts publish",
     "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test \"tests/**/*.test.ts\"",
     "check": "tsc"
   },

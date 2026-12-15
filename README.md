@@ -3,7 +3,7 @@
 Posts media from folders to Instagram and YouTube on a schedule. Windows. No LLM at runtime.
 The web UI is the only place you work: upload files, pick options in a wizard, watch the queue.
 
-Status: in development. Step 1 of 8 is done (store, `plan` job, crop/pad rule). See [DESIGN.md](DESIGN.md) §17.
+Status: in development. Step 3 of 8 is done (store, `plan`, web UI, `publish` job with the Queue page, against a fake platform). See [DESIGN.md](DESIGN.md) §17.
 
 ## Install (when the first release is out)
 
@@ -29,6 +29,11 @@ npm run check
 ```powershell
 npm run plan
 ```
+```powershell
+npm run publish -- --dry-run
+```
+
+Until the Instagram and YouTube adapters exist, `publish` posts only to the fake platform, and only with `dev: { fake_platforms: true }` in `settings.yaml`.
 
 ## How it works
 

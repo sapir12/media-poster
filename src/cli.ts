@@ -1,13 +1,22 @@
 import { formatLine, runPlan } from './app.ts';
+import { parsePublishArgs, PUBLISH_USAGE, runPublishCli } from './publishCli.ts';
 import { serve } from './serve.ts';
 
-const USAGE = 'usage: cli.ts plan [--media <dir>] | serve';
+const USAGE = `usage: cli.ts plan [--media <dir>] | serve | ${PUBLISH_USAGE}`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   if (command === 'serve' && rest.length === 0) {
     await serve();
     return 0;
+  }
+  if (command === 'publish') {
+    const args = parsePublishArgs(rest);
+    if (!args) {
+      console.error(USAGE);
+      return 2;
+    }
+    return runPublishCli(args);
   }
   if (command !== 'plan') {
     console.error(USAGE);

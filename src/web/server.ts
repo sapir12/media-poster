@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { Invalid } from '../config/fields.ts';
 import type { Probe } from '../media/probe.ts';
+import type { Deps } from '../publish/deps.ts';
 import { registerApi } from './api.ts';
 import { PASSWORD_MIN } from './auth.ts';
 import { createContext, type WebContext } from './context.ts';
@@ -11,6 +12,7 @@ import { Router } from './router.ts';
 import { serveClient } from './static.ts';
 import { translate, type Key, type Lang } from './client/strings.ts';
 import { cleanStaging } from './staging.ts';
+import { registerQueue } from './queueApi.ts';
 import { registerWizard } from './wizardApi.ts';
 
 export interface WebServer {
@@ -30,11 +32,12 @@ function text(res: ServerResponse, status: number, body: string): void {
   res.end(body);
 }
 
-export function createWebServer(opts: { home: string; probe?: Probe }): WebServer {
-  const ctx = createContext(opts.home, opts.probe);
+export function createWebServer(opts: { home: string; probe?: Probe; publish?: Partial<Deps> }): WebServer {
+  const ctx = createContext(opts.home, opts.probe, opts.publish);
   const router = new Router();
   registerApi(router, ctx);
   registerWizard(router, ctx);
+  registerQueue(router, ctx);
   cleanStaging(ctx.uploads(), ctx.now().getTime());
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => fail(res, e));
@@ -154,7 +157,8 @@ export function createWebServer(opts: { home: string; probe?: Probe }): WebServe
     server,
     ctx,
     close: () => new Promise((resolve) => {
-      server.close(() => {
+      server.close(async () => {
+        await ctx.publishing?.catch(() => undefined);
         ctx.store.close();
         resolve();
       });

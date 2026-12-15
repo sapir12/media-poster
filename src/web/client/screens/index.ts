@@ -2,6 +2,7 @@ import type { Key } from '../i18n.ts';
 import { accountsScreen } from './accounts.ts';
 import { libraryScreen } from './library.ts';
 import { logScreen } from './log.ts';
+import { queueScreen } from './queue.ts';
 import { editScreen, newPostScreen } from './newPost.ts';
 import { settingsScreen } from './settings.ts';
 
@@ -11,6 +12,7 @@ export type Screen = (main: HTMLElement) => Promise<void> | void;
 // hidden: reached by a link, not shown in the menu.
 export const SCREENS: { id: string; label: Key; render: Screen; hidden?: boolean }[] = [
   { id: 'library', label: 'nav.library', render: libraryScreen },
+  { id: 'queue', label: 'nav.queue', render: queueScreen },
   { id: 'new', label: 'nav.newPost', render: newPostScreen },
   { id: 'settings', label: 'nav.settings', render: settingsScreen },
   { id: 'accounts', label: 'nav.accounts', render: accountsScreen },

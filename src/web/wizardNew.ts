@@ -11,6 +11,7 @@ import {
   dryBuild, fileStat, loadProfile, moveFile, planLines, probeFacts, rejectInvalid, type LoadedProfile,
 } from './groupBuild.ts';
 import { HttpError } from './http.ts';
+import { nextSlots } from './nextSlot.ts';
 import { safeName } from './paths.ts';
 import { readmeText } from './readmeWrite.ts';
 import { batchDir } from './staging.ts';
@@ -106,12 +107,13 @@ async function prepare(ctx: WebContext, body: unknown): Promise<Prepared> {
 }
 
 async function buildAll(ctx: WebContext, prep: Prepared): Promise<GroupPreview[]> {
-  const out: GroupPreview[] = [];
+  const built = [];
   for (const g of prep.groups) {
     const files = g.move.map((f) => fileStat(prep.staging, f));
-    out.push({ folder: g.folder, readme: g.readme, configs: await dryBuild(ctx, prep.p, prep.staging, g.folder, g.readme, files) });
+    built.push({ id: g.id, folder: g.folder, readme: g.readme, configs: await dryBuild(ctx, prep.p, prep.staging, g.folder, g.readme, files) });
   }
-  return out;
+  const slots = nextSlots(ctx, prep.p, built);
+  return built.map(({ folder, readme, configs }, i) => ({ folder, readme, configs, nextSlot: slots[i] }));
 }
 
 export async function previewNew(ctx: WebContext, body: unknown): Promise<GroupPreview[]> {

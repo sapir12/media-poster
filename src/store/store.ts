@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { SCHEMA } from './schema.ts';
+import { MIGRATIONS, SCHEMA } from './schema.ts';
 
 export const PLATFORMS = ['instagram', 'youtube'] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -29,6 +29,7 @@ export interface PostRow {
   queue_pos: number | null;
   published_at: string | null;
   updated_at: string;
+  publish_sent_at: string | null;
 }
 
 export interface EventRow {
@@ -58,12 +59,30 @@ export interface Store {
   queryEvents(filter: EventFilter): EventRow[];
   transaction<T>(fn: () => T): T;
   close(): void;
+  db: DatabaseSync;
 }
 
-export function open(dbPath: string): Store {
-  if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new DatabaseSync(dbPath);
-  db.exec(SCHEMA);
+function migrate(db: DatabaseSync): void {
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  const columns = new Set((db.prepare('PRAGMA table_info(post)').all() as { name: string }[]).map((c) => c.name));
+  for (const [v, sql] of MIGRATIONS) {
+    if (v <= version) continue;
+    const added = /ADD COLUMN (\w+)/.exec(sql)?.[1];
+    if (!added || !columns.has(added)) db.exec(sql);
+    db.exec(`PRAGMA user_version = ${v}`);
+  }
+}
+
+// readOnly: for dry runs; the file must exist and is never changed.
+export function open(dbPath: string, opts: { readOnly?: boolean } = {}): Store {
+  const readOnly = opts.readOnly === true;
+  if (dbPath !== ':memory:' && !readOnly) mkdirSync(dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath, { readOnly });
+  db.exec('PRAGMA busy_timeout = 10000');
+  if (!readOnly) {
+    db.exec(SCHEMA);
+    migrate(db);
+  }
 
   const getStmt = db.prepare('SELECT * FROM post WHERE profile = ? AND group_id = ? AND platform = ?');
   const listStmt = db.prepare('SELECT * FROM post WHERE profile = ? AND group_id = ? ORDER BY platform');
@@ -84,8 +103,12 @@ export function open(dbPath: string): Store {
       AND (:level = '' OR level = :level)
     ORDER BY rowid DESC LIMIT :limit`);
 
+  let depth = 0;
+  // Nested calls join the outer transaction.
   function transaction<T>(fn: () => T): T {
-    db.exec('BEGIN');
+    if (depth > 0) return fn();
+    db.exec('BEGIN IMMEDIATE');
+    depth++;
     try {
       const result = fn();
       db.exec('COMMIT');
@@ -93,6 +116,8 @@ export function open(dbPath: string): Store {
     } catch (e) {
       db.exec('ROLLBACK');
       throw e;
+    } finally {
+      depth--;
     }
   }
 
@@ -120,5 +145,6 @@ export function open(dbPath: string): Store {
     }) as unknown as EventRow[],
     transaction,
     close: () => db.close(),
+    db,
   };
 }

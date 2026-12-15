@@ -4,6 +4,7 @@ import { clear, h } from '../dom.ts';
 import { hasKey, lang, t, tf, type Key } from '../i18n.ts';
 import { translateMessage } from '../messages.ts';
 import { dialog, errorText } from '../ui.ts';
+import { timeEl } from '../when.ts';
 import type { ConfigPreview, GroupPreview, SaveResult } from '../../types.ts';
 import { draftBody, PLATFORMS, type WizardState } from './model.ts';
 import type { Ctx } from './parts.ts';
@@ -44,7 +45,8 @@ function groupBlock(s: WizardState, p: GroupPreview, index: number): HTMLElement
   return h('section', { class: 'card' },
     h('h3', null, tf('wizard.group', { n: index + 1 }), ' · ', folderEl(p.folder)),
     h('table', { class: 'table slots' }, h('tbody', null, PLATFORMS.filter((pl) => g[pl].on).map((pl) =>
-      h('tr', null, h('th', null, `${t('wizard.nextSlot')} · ${t(`platform.${pl}`)}`), h('td', null, '—'))))),
+      h('tr', null, h('th', null, `${t('wizard.nextSlot')} · ${t(`platform.${pl}`)}`),
+        h('td', null, p.nextSlot[pl] ? timeEl(p.nextSlot[pl]) : '—'))))),
     h('section', { class: 'file' }, h('h4', { dir: 'ltr' }, 'README.md'), h('pre', { class: 'pre', dir: 'auto' }, p.readme)),
     PLATFORMS.map((pl) => configBlock(pl, p.configs[pl])));
 }

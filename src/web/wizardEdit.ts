@@ -19,6 +19,7 @@ import {
 } from './groupBuild.ts';
 import { HttpError } from './http.ts';
 import { bodyObj } from './input.ts';
+import { nextSlots } from './nextSlot.ts';
 import { existingDir, safeName, writeAtomic } from './paths.ts';
 import { keptFrom, readmeText } from './readmeWrite.ts';
 import { batchDir } from './staging.ts';
@@ -165,8 +166,9 @@ async function prepare(ctx: WebContext, profileId: string, folder: string, body:
 }
 
 export async function previewEdit(ctx: WebContext, profileId: string, folder: string, body: unknown): Promise<GroupPreview[]> {
-  const { readme, configs } = await prepare(ctx, profileId, folder, body);
-  return [{ folder, readme, configs }];
+  const { g, readme, configs } = await prepare(ctx, profileId, folder, body);
+  const [nextSlot] = nextSlots(ctx, g.p, [{ id: g.name.id, configs }]);
+  return [{ folder, readme, configs, nextSlot }];
 }
 
 // Rewrites README.md in place, then runs plan for the group.

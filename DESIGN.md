@@ -63,6 +63,9 @@ This tree is the dev layout. Installed layout: §19.5.
 paths:
   data: ./data
   media: ./media      # may be any folder, e.g. D:/media
+retries: 3            # publish tries per group per platform before `failed`
+dev:
+  fake_platforms: false   # true: publish uses the fake platform (state in data/fake-platform.json)
 ```
 
 ### 3.1 Group folder name
@@ -95,7 +98,8 @@ Example: 3 files uploaded at 14:30:05 →
 | `LIVE_` | live on every platform it targets |
 
 - Digits sort before letters → in Explorer, queued groups are at the top, live groups at the bottom.
-- Windows blocks a rename while a file in the folder is open (e.g. a video playing). The rename is retried on the next run.
+- Windows blocks a rename while a file in the folder is open (e.g. a video playing). The rename is retried on the next run: each run first renames every group whose prefix differs from SQLite.
+- The prefix comes from SQLite rows only. A folder with nothing published keeps its name; a prefix is never removed.
 
 ### 3.3 Files copied by hand
 
@@ -243,6 +247,7 @@ CREATE TABLE post (
   queue_pos     REAL,            -- manual order from the Queue page; NULL = group ID order
   published_at  TEXT,
   updated_at    TEXT NOT NULL,
+  publish_sent_at TEXT,          -- set just before the platform's publish call (§9.1)
   PRIMARY KEY (profile, group_id, platform)
 );
 
@@ -269,6 +274,10 @@ Pause is a flag (`paused`), not a state. The Queue page sets and clears it; `pla
 
 Queue order: `queue_pos` if set, else group ID.
 
+- Rows with `queue_pos` come first (by `queue_pos`), then rows without it (by group ID). Reorder and Skip on the Queue page write `queue_pos` 1…n for every row of that queue, so a group added later goes to the end.
+- Queue page changes (`queue_pos`, `paused`) do not change `updated_at`; `updated_at` times in-flight rows (§9 step 1).
+- Schema changes: `PRAGMA user_version` + `MIGRATIONS` in `src/store/schema.ts`, run when the store opens (version 1 adds `publish_sent_at`).
+
 ## 8. Slots
 
 Two rule forms, per profile, per platform:
@@ -279,9 +288,11 @@ slots: { at: ["09:00", "18:00"], days: [sun, mon] }    # fixed times on chosen d
 ```
 
 - Time zone: Windows local time.
-- `every`: due slot = (later of last `published_at` and last `slot_used.slot_at`) + interval. No history → now.
-- `at`: due slot = the latest listed time on an allowed day that is ≤ now.
-- A slot is due when it is ≤ now and not in `slot_used`.
+- `every`: anchor = later of last `published_at` and last `slot_used.slot_at`. Due slot = the latest anchor + k × interval (k ≥ 1) that is ≤ now. No history → now. The interval is real hours, also across a clock change.
+- `at`: due slot = the latest listed time on an allowed day that is ≤ now. A time skipped by a clock change moves forward by the change (02:30 → 03:30); a time that occurs twice is the later one.
+- `at`, first run of a queue (no `slot_used` row, nothing published): the latest past slot is recorded as `skipped`; the first post waits for the next listed time.
+- `at`: a slot at or before the newest `slot_used.slot_at` or the newest `published_at` of the queue (Post now and posts finished by recovery included) is never due. So Post now never causes a catch-up post for an older slot, and never takes a later slot.
+- A slot is due when it is ≤ now and not in `slot_used`. `slot_used.result`: `published` | `empty` | `skipped`.
 - A slot goes into `slot_used` on `published` or on empty queue. On error it stays open: the same slot retries, or passes to the next group after `failed`.
 - PC off or asleep at slot time → on the next run, post 1 group. Older missed slots are never due again (only the latest one counts), so there is no burst.
 - Queue empty at slot time → slot is used as `empty`. Nothing posts.
@@ -296,29 +307,38 @@ Example — profile `cooking`, groups A (video), B (image), C (video):
 
 ## 9. One `publish` run
 
-For each profile, for each platform:
+For each profile: rename folders whose prefix is behind (§3.2). Then for each platform (one platform action per queue per run):
 
-1. **Recover**: rows in `converting`, `uploading`, or `processing` not updated for 1 h → §9.1.
+1. **Recover**:
+   - `processing` → continue at once, any age: publish not sent yet → poll, then publish; sent → §9.1.
+   - `converting` or `uploading` updated < 1 h ago → skip this queue this run (nothing else takes its slot).
+   - Older, no container → error "run stopped during …" (attempts + 1), then go on to step 2 in the same run.
+   - `uploading` with a container → `recover()`: published → record · resume → `processing` · restart → error, go on to step 2.
+   - A post finished by recovery uses the slot due now, if any.
 2. **Slot**: compute the next slot. Not due, or already in `slot_used` → stop.
 3. **Limits**:
    - Instagram: `GET /{ig-user-id}/content_publishing_limit`. Limit reached → stop; log.
    - YouTube: uploads today × 1,600 units. Next upload would pass the project quota → stop; log. Quota resets at midnight Pacific Time.
-4. **Pick**: first group in queue order with state = `pending` AND `paused` = 0. None → mark slot used as `empty`; stop.
+4. **Pick**: first group in queue order with state = `pending` AND `paused` = 0 whose folder exists. None → mark slot used as `empty`; stop.
 5. **converting**: run ffmpeg for each item where `upload` ≠ `src` (§10).
 6. **uploading**:
    - Instagram, any type: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
    - Instagram carousel: one child container per item (`is_carousel_item=true`) → parent container (`media_type=CAROUSEL`, `children=…`).
    - Instagram story: `media_type=STORIES`.
    - YouTube: `videos.insert` resumable upload. Save the session URI in `container_id` before sending bytes.
-7. **processing**:
+7. **processing**: poll every 30 s, at most 10 min per run; then the row stays `processing` and the next run goes on. `publish_sent_at` is written before the publish call.
    - Instagram: poll the container `status_code` every 30 s until `FINISHED` → `POST /{ig-user-id}/media_publish` with `creation_id` → read `permalink`. `ERROR` or `EXPIRED` → error.
    - YouTube: `thumbnails.set` if a thumbnail is set. URL = `https://youtu.be/<id>`.
    - Remove the one-time public URLs.
 8. **published**: save `remote_id`, `url`, `published_at`; mark slot used; rename the folder (§3.2).
-9. **Error**: `attempts + 1`; < 3 → `pending`; = 3 → `failed`. The slot passes to the next group on the next run.
+9. **Error**: `attempts + 1`; < `retries` → `pending`; = `retries` → `failed`. `container_id` and `publish_sent_at` are cleared, so a retry starts a new container. The slot stays open; after `failed` it passes to the next group on the next run.
+10. **Publish call throws** (answer lost): the row stays `processing` with `publish_sent_at`; the next run asks the platform (§9.1).
+
+Every state change and slot decision is a row in `event` (English text; the UI translates it, `client/messages.ts`).
 
 ### 9.1 No double posts after a crash
 
+- Both platforms: `publish_sent_at` is set before the publish call. With it set, recovery only asks `recover()`: published → record; anything else → error, and the retry uses a new container. Publish is never called twice for one container.
 - Instagram: `container_id` is saved before `media_publish`. Recovery reads the container `status_code`:
   `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media` (latest items, match caption + time) → `published` · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
   `media_publish` is never called twice for one container.
@@ -381,6 +401,8 @@ encode:
   image: { format: jpeg, quality: 90, max_width: 1440 }
 ```
 
+- `converting` writes `.out/<name>.part`, then renames it. Skipped when the output is newer than its source and than `.out/<platform>.json` (a changed fit rewrites the config).
+- Video: `-filter_complex <crop or pad filter>`, the profile above, `-fpsmax <fps_max>`, `-movflags +faststart`. Image: same filters, MJPEG, `-q:v` = round(31 − quality/100 × 29), clamped 2…31 (90 → 5).
 - A video longer than the platform allows → `invalid`. Never trimmed.
 - Instagram: every video is converted to this profile (MP4, H.264, AAC). `.mkv`, `.avi`, etc. are accepted as input.
 - YouTube: the original file is uploaded unless `fit` changes it.
@@ -391,7 +413,8 @@ encode:
 npm run serve                       # UI; at logon
 npm run plan                        # every 10 min
 npm run publish                     # every 5 min
-npm run publish -- --dry-run        # prints next group + slot per queue; posts nothing
+npm run publish -- --dry-run        # prints next group + slot per queue; posts nothing, writes nothing (DB opened read-only, no lock)
+npm run publish -- --group <profile>/<group id> --platform instagram|youtube   # post now
 npm run refresh-tokens              # daily
 ```
 
@@ -403,9 +426,11 @@ Task Scheduler options for `plan` and `publish`:
 - "Run task as soon as possible after a scheduled start is missed"
 - "If the task is already running: Do not start a new instance"
 
-Second guard: `data/publish.lock` (PID + start time).
+Second guard: `data/publish.lock` (PID + start time), created with exclusive create. A lock whose PID is not alive or that is older than 2 h is taken over. A second run while the lock is held exits at once (exit code 3; refused post now: 1).
 
-UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for one group, ignoring the slot.
+UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for one group, ignoring the slot, inside the `serve` process with the same lock. Limits and state rules still apply (only `pending`, not paused, no other group of that queue in flight). Refused (409) while a run holds the lock.
+
+Until the Instagram and YouTube adapters exist (steps 4–5), `publish` skips those queues ("adapter not built yet") unless `dev.fake_platforms: true`.
 
 ## 12. UI
 
@@ -415,7 +440,7 @@ UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for
 
 | Page | Shows | Actions |
 |---|---|---|
-| Queue | per profile × platform: groups in order, next slot time | drag to reorder, pause, skip, post now, retry |
+| Queue | per profile × platform: groups in order (not yet published), state, tries, expected post time | drag to reorder (also ↑ ↓), pause, skip (= to the end), post now, retry (`failed` → `pending`, attempts 0) |
 | New post | the wizard (§13) | |
 | Library | all groups, state per platform, errors | open, edit (wizard prefilled), delete |
 | Setup | §14 as a checklist: link to open, what to click, field to paste into | paste, **Check** per step |
@@ -425,6 +450,18 @@ UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for
 
 - A platform in `converting` or later is read-only for that group.
 - **Test connection**: Instagram `content_publishing_limit`; YouTube `channels.list` (`mine=true`, 1 unit).
+- Expected post time (Queue page, wizard Preview): in-flight rows, then pickable rows in queue order, each take the next slot (`at`: next listed times; `every`: + interval), as if nothing fails. Paused, failed and invalid rows have none.
+
+Queue API:
+
+| Method + path | Does |
+|---|---|
+| `GET /api/queue` | `{ busy, retries, queues: [{ profile, platform, adapter, rule, due, next, groups }] }` |
+| `PUT /api/queue/<profile>/<platform>/order` | `{ groups: [id…] }` → `queue_pos` 1…n |
+| `POST /api/queue/<profile>/<platform>/<group>/pause` | `{ paused: true\|false }` |
+| `POST /api/queue/<profile>/<platform>/<group>/skip` | move to the end |
+| `POST /api/queue/<profile>/<platform>/<group>/retry` | `failed` → `pending`, attempts 0; else 409 |
+| `POST /api/queue/<profile>/<platform>/<group>/post-now` | starts post now → `{ started: true }`; 409 while a run holds the lock |
 
 ## 13. Wizard
 
@@ -539,15 +576,18 @@ media-poster/              ← repo root
 ```
 
 ```ts
-interface Platform {
-  validate(group: Group, config: Config): Problem[];
-  start(job: Job): Promise<{ containerId: string }>;        // uploading
+interface PlatformAdapter {
+  start(job: Job, saveContainer: (id: string) => void): Promise<string>;  // uploading; calls saveContainer as soon as an ID exists
   poll(job: Job): Promise<'processing' | 'ready' | { error: string }>;
-  publish(job: Job): Promise<{ remoteId: string; url: string }>;
-  recover(job: Job): Promise<'published' | 'resume' | 'restart'>;
-  quotaLeft(account: Account): Promise<number>;
+  publish(job: Job): Promise<{ remoteId: string; url: string }>;          // at most once per container
+  recover(job: Job): Promise<{ kind: 'published'; remoteId; url } | { kind: 'resume' } | { kind: 'restart'; reason }>;
+  quotaLeft(account: string): Promise<number>;                           // posts still allowed now
 }
 ```
+
+- `validate` is not part of it: `plan` checks every rule (§6) with the shared rules.
+- `Job` = profile, group ID, platform, account, group folder, parsed config, container ID.
+- `platforms/registry.ts` gives the adapter per platform (null = not built). `fake.ts`: injectable delays (polls before ready), errors per call, crash points, quota, a count of real publishes per group and of publish calls per container; state in memory or in a JSON file.
 
 ## 16. Tests
 
@@ -555,8 +595,9 @@ interface Platform {
 |---|---|
 | plan | fixture folders → config bytes (snapshot) |
 | fit | source ratio, target, threshold → crop/pad + loss |
-| slots | rule, last post, now → due? + next slot |
-| publish | fake platform, crash after each state → recover → exactly 1 post |
+| slots | rule, last post, now, time zone → due? + next slot (`every`, `at`, first run, PC off, midnight, clock changes) |
+| publish | fake platform, crash after each state → recover → exactly 1 post; retries; lock; dry run writes nothing |
+| convert | real ffmpeg on tiny generated media → target size; skipped when up to date |
 | folder names | names → valid? + group ID + prefix |
 | text limits | Hebrew/Arabic/English strings → counts, bytes |
 

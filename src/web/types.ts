@@ -2,6 +2,7 @@ import type { DraftGroup } from '../shared/draft.ts';
 import type { Profile } from '../config/profile.ts';
 import type { Language } from '../config/settings.ts';
 import type { Level, Platform, State } from '../store/store.ts';
+import type { QueueView as QueueViewT } from '../publish/view.ts';
 
 export type { Profile, Language, Level, Platform, State };
 
@@ -73,6 +74,8 @@ export interface GroupPreview {
   folder: string;
   readme: string;
   configs: Record<Platform, ConfigPreview>;
+  // Expected post time per platform (ISO), if the queue has post times.
+  nextSlot: Record<Platform, string | null>;
 }
 
 export interface SaveLine {
@@ -92,4 +95,13 @@ export interface EditData {
   folder: string;
   files: StagedFile[];
   group: DraftGroup;
+}
+
+export type { QueueEntry, QueueView } from '../publish/view.ts';
+
+export interface QueueList {
+  // A publish run holds the lock: "Post now" is refused.
+  busy: boolean;
+  retries: number;
+  queues: QueueViewT[];
 }

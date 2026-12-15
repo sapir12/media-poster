@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Probe } from '../src/media/probe.ts';
+import type { Deps } from '../src/publish/deps.ts';
 import { createWebServer, type WebServer } from '../src/web/server.ts';
 
 export const PASSWORD = 'correct horse';
@@ -18,9 +19,9 @@ export interface Running {
   api: (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 }
 
-export async function start(t: { after: (fn: () => Promise<void>) => void }, probe?: Probe): Promise<Running> {
+export async function start(t: { after: (fn: () => Promise<void>) => void }, probe?: Probe, publish?: Partial<Deps>): Promise<Running> {
   const home = mkdtempSync(join(tmpdir(), 'media-poster-web-'));
-  const web = createWebServer({ home, probe });
+  const web = createWebServer({ home, probe, publish });
   await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await web.close();

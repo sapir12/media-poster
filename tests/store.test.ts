@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { SCHEMA } from '../src/store/schema.ts';
 import { open, type PostKey } from '../src/store/store.ts';
 import { tempDir } from './helpers.ts';
 
@@ -38,4 +40,22 @@ test('transaction rolls back', (t) => {
     throw new Error('stop');
   }));
   assert.deepEqual(store.listEvents(), []);
+});
+
+test('an older database gets the publish_sent_at column; nested transactions join the outer one', (t) => {
+  const file = join(tempDir(t), 'old.sqlite');
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA.replace('  publish_sent_at TEXT,\n', ''));
+  old.close();
+  const s = open(file);
+  const cols = (s.db.prepare('PRAGMA table_info(post)').all() as { name: string }[]).map((c) => c.name);
+  assert.ok(cols.includes('publish_sent_at'));
+  assert.equal((s.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 1);
+  assert.throws(() => s.transaction(() => {
+    s.transaction(() => s.logEvent({}, 'info', 'inner'));
+    throw new Error('outer fails');
+  }));
+  assert.equal(s.listEvents().length, 0);
+  s.close();
+  open(file).close();
 });

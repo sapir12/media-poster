@@ -14,6 +14,8 @@ export interface Settings {
   tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string };
   language: Language;
   fit_crop_max: number;
+  retries: number;
+  dev: { fake_platforms: boolean };
   encode: {
     video: {
       codec: string; profile: string; pix_fmt: string; crf: number;
@@ -37,6 +39,7 @@ export function parseSettings(text: string, home: string): Settings {
   const a = obj(encode.audio, 'encode.audio');
   const i = obj(encode.image, 'encode.image');
   const tunnel = obj(root.tunnel, 'tunnel');
+  const dev = obj(root.dev, 'dev');
   return {
     paths: {
       data: resolve(home, str(paths, 'data', 'paths', './data')),
@@ -50,6 +53,8 @@ export function parseSettings(text: string, home: string): Settings {
     },
     language: oneOf(root, 'language', '', LANGUAGES, 'en'),
     fit_crop_max: num(root, 'fit_crop_max', '', 0.2, 0, 1),
+    retries: int(root, 'retries', '', 3, 1, 100),
+    dev: { fake_platforms: bool(dev, 'fake_platforms', 'dev', false) },
     encode: {
       video: {
         codec: str(v, 'codec', 'encode.video', 'libx264'),

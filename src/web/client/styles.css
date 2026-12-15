@@ -145,3 +145,7 @@ a.btn { display: inline-block; text-decoration: none; }
 .table td.actions { flex-wrap: nowrap; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .folder-cell { min-inline-size: 12rem; }
+.queue-row { cursor: grab; }
+.queue-row.dragging { opacity: 0.5; }
+.queue-row .grip { inline-size: 1.5rem; }
+.folder { display: inline-block; direction: ltr; unicode-bidi: isolate; }
