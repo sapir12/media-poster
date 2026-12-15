@@ -17,7 +17,7 @@ export function dryRunLines(media: string, store: Store, adapters: Registry, now
     const next = v.groups.find((g) => g.state === 'pending' && !g.paused);
     const cols = [v.profile, v.platform, slot, `next group: ${next?.folder ?? next?.id ?? '-'}`];
     if (busy) cols.push(`in progress: ${busy.id} (${busy.state})`);
-    if (!v.adapter) cols.push('adapter not built yet');
+    if (!v.adapter) cols.push(v.platform === 'instagram' ? 'no token saved' : 'adapter not built yet');
     return cols.join('  ');
   });
 }

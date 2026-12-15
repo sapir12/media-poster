@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Invalid } from '../config/fields.ts';
+import { redact } from '../config/redact.ts';
 import type { Probe } from '../media/probe.ts';
 import type { Deps } from '../publish/deps.ts';
+import { registerAccounts } from './accountsApi.ts';
 import { registerApi } from './api.ts';
 import { PASSWORD_MIN } from './auth.ts';
 import { createContext, type WebContext } from './context.ts';
@@ -32,12 +34,13 @@ function text(res: ServerResponse, status: number, body: string): void {
   res.end(body);
 }
 
-export function createWebServer(opts: { home: string; probe?: Probe; publish?: Partial<Deps> }): WebServer {
-  const ctx = createContext(opts.home, opts.probe, opts.publish);
+export function createWebServer(opts: { home: string; probe?: Probe; publish?: Partial<Deps>; graphBase?: string }): WebServer {
+  const ctx = createContext(opts.home, opts.probe, opts.publish, opts.graphBase);
   const router = new Router();
   registerApi(router, ctx);
   registerWizard(router, ctx);
   registerQueue(router, ctx);
+  registerAccounts(router, ctx);
   cleanStaging(ctx.uploads(), ctx.now().getTime());
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => fail(res, e));
@@ -55,7 +58,7 @@ export function createWebServer(opts: { home: string; probe?: Probe; publish?: P
     }
     if (e instanceof HttpError) return sendError(res, e);
     if (e instanceof Invalid) return sendError(res, new HttpError(400, 'invalid', e.message, e.field));
-    const message = (e as Error).message ?? String(e);
+    const message = redact((e as Error).message ?? String(e));
     try {
       ctx.store.logEvent({}, 'error', `web: ${message}`);
     } catch {

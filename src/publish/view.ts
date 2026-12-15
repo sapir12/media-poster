@@ -23,6 +23,8 @@ export interface QueueView {
   profile: string;
   platform: Platform;
   adapter: boolean;
+  // Why the queue is skipped now (e.g. Instagram token invalid), or null.
+  blocked: string | null;
   rule: Slots | null;
   due: string | null;
   next: string | null;
@@ -51,10 +53,12 @@ export function queueViews(media: string, store: Store, adapters: Registry, nowM
       const takers = slotTakers(rows);
       const at = times(store, p.id, platform, rule, nowMs, tz, takers.length);
       const slot = rule ? slotView(rule, slotHistory(store, p.id, platform), nowMs, tz) : null;
+      const adapter = adapters(platform, p.id);
       out.push({
         profile: p.id,
         platform,
-        adapter: adapters(platform) !== null,
+        adapter: adapter !== null,
+        blocked: adapter?.blocked?.() ?? null,
         rule,
         due: slot?.due ?? null,
         next: slot?.next ?? null,

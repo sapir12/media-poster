@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configPath } from '../plan/plan.ts';
-import { Abort, type Config, type Job, type PollResult } from '../platforms/platform.ts';
+import { Abort, holdOf, type Config, type Job, type PollResult } from '../platforms/platform.ts';
 import { change, slotHistory, useSlot, type RowFields } from '../store/posts.ts';
 import type { Level, PostKey, PostRow, State } from '../store/store.ts';
 import { log, type Deps, type Queue } from './deps.ts';
@@ -42,6 +42,7 @@ export function jobFor(q: Queue, row: PostRow): { job: Job; configFile: string }
   }
   const job: Job = {
     profile: q.profile, groupId: row.group_id, platform: q.platform, account: q.account, dir, config, containerId: row.container_id,
+    publishSentAt: row.publish_sent_at,
   };
   return { job, configFile };
 }
@@ -58,6 +59,14 @@ export function fail(d: Deps, key: PostKey, from: State, attempts: number, messa
   if (!move(d, key, from, fields, 'error', event) || !slot) return;
   const when = localText(slot, d.tz);
   log(d, key, 'info', failed ? `slot ${when} passes to the next group` : `slot ${when} stays open; the next run tries again`);
+}
+
+// Auth and rate-limit errors: back to pending with attempts unchanged; the slot stays open (DESIGN §9 step 9).
+export function failOrHold(d: Deps, key: PostKey, from: State, attempts: number, e: unknown, slot: string | null): void {
+  if (!holdOf(e)) return fail(d, key, from, attempts, text(e), slot);
+  const fields: RowFields = { state: 'pending', error: text(e), container_id: null, publish_sent_at: null };
+  if (!move(d, key, from, fields, 'error', `error, not counted as an attempt: ${text(e)}`) || !slot) return;
+  log(d, key, 'info', `slot ${localText(slot, d.tz)} stays open; the next run tries again`);
 }
 
 export function record(d: Deps, q: Queue, key: PostKey, from: State, res: { remoteId: string; url: string }, slot: string | null): void {
@@ -88,7 +97,7 @@ export async function processing(d: Deps, q: Queue, key: PostKey, job: Job, atte
       r = await q.adapter.poll(job);
     } catch (e) {
       rethrowAbort(e);
-      return fail(d, key, 'processing', attempts, text(e), slot);
+      return failOrHold(d, key, 'processing', attempts, e, slot);
     }
     if (r === 'ready') break;
     if (typeof r === 'object') return fail(d, key, 'processing', attempts, r.error, slot);
@@ -132,7 +141,7 @@ export async function post(d: Deps, q: Queue, row: PostRow, slot: string | null)
     d.onStep?.('processing', key);
   } catch (e) {
     rethrowAbort(e);
-    return fail(d, key, state, row.attempts, text(e), slot);
+    return failOrHold(d, key, state, row.attempts, e, slot);
   }
   await processing(d, q, key, job, row.attempts, slot);
 }

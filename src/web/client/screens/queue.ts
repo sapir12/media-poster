@@ -41,8 +41,15 @@ function moved(v: QueueView, from: number, to: number): string[] {
   return ids;
 }
 
+// Why nothing can post from this queue now, or null.
+function stopReason(v: QueueView): string | null {
+  if (!v.adapter) return t(v.platform === 'instagram' ? 'queue.noToken' : 'queue.notBuilt');
+  return v.blocked ? t('ig.tokenInvalid') : null;
+}
+
 function slotLine(v: QueueView): HTMLElement {
-  if (!v.adapter) return h('p', { class: 'hint' }, t('queue.notBuilt'));
+  if (!v.adapter) return h('p', { class: 'hint' }, stopReason(v));
+  if (v.blocked) return h('p', { class: 'form-error', role: 'alert' }, stopReason(v));
   if (!v.rule) return h('p', { class: 'hint' }, t('queue.noRule'));
   if (v.due) return h('p', null, t('queue.dueNow'), ' ', timeEl(v.due));
   if (v.next) return h('p', null, t('queue.nextTime'), ' ', timeEl(v.next));
@@ -80,8 +87,8 @@ function actions(page: Page, v: QueueView, g: QueueEntry, i: number): HTMLElemen
         toast(t('queue.retried'));
       })
       : h('button', {
-        type: 'button', class: 'btn btn-primary', onclick: postNow(page, v, g),
-        disabled: page.list.busy || !v.adapter || g.state !== 'pending' || g.paused,
+        type: 'button', class: 'btn btn-primary', onclick: postNow(page, v, g), title: stopReason(v),
+        disabled: page.list.busy || stopReason(v) !== null || g.state !== 'pending' || g.paused,
       }, t('queue.postNow')));
 }
 

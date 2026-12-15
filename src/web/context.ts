@@ -17,6 +17,8 @@ export interface WebContext {
   publishOverrides: Partial<Deps>;
   // The "Post now" run in progress, if any.
   publishing: Promise<unknown> | null;
+  // Graph API base URL; undefined = graph.instagram.com (tests: a local fake).
+  graphBase?: string;
   // Reads settings.yaml on each call, so saved settings apply at once.
   load(): LoadedSettings;
   media(): string;
@@ -24,7 +26,9 @@ export interface WebContext {
   uploads(): string;
 }
 
-export function createContext(home: string, probe: Probe = ffprobe, publishOverrides: Partial<Deps> = {}): WebContext {
+export function createContext(
+  home: string, probe: Probe = ffprobe, publishOverrides: Partial<Deps> = {}, graphBase?: string,
+): WebContext {
   const first = loadSettings(home).settings;
   const ctx: WebContext = {
     home,
@@ -35,6 +39,7 @@ export function createContext(home: string, probe: Probe = ffprobe, publishOverr
     tz: publishOverrides.tz ?? localZone(),
     publishOverrides,
     publishing: null,
+    graphBase,
     load: () => loadSettings(home),
     media: () => ctx.load().settings.paths.media,
     uploads: () => join(ctx.load().settings.paths.data, 'uploads'),

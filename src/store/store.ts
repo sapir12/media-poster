@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MIGRATIONS, SCHEMA } from './schema.ts';
+import { redact } from '../config/redact.ts';
 
 export const PLATFORMS = ['instagram', 'youtube'] as const;
 export type Platform = (typeof PLATFORMS)[number];
@@ -122,7 +123,7 @@ export function open(dbPath: string, opts: { readOnly?: boolean } = {}): Store {
   }
 
   function logEvent(key: Partial<PostKey>, level: Level, message: string): void {
-    eventStmt.run(new Date().toISOString(), key.profile ?? null, key.groupId ?? null, key.platform ?? null, level, message);
+    eventStmt.run(new Date().toISOString(), key.profile ?? null, key.groupId ?? null, key.platform ?? null, level, redact(message));
   }
 
   return {

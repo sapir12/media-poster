@@ -323,8 +323,9 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
 5. **converting**: run ffmpeg for each item where `upload` ≠ `src` (§10).
 6. **uploading**:
    - Instagram, any type: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
-   - Instagram carousel: one child container per item (`is_carousel_item=true`) → parent container (`media_type=CAROUSEL`, `children=…`).
-   - Instagram story: `media_type=STORIES`.
+   - Instagram carousel: one child container per item (`is_carousel_item=true`; video: `media_type=VIDEO`) → wait until every child is `FINISHED` (poll every 10 s, max 5 min) → parent container (`media_type=CAROUSEL`, `children=…`, `caption`). While only children exist, `container_id` = `children:<id>,<id>…` (saved after each child); recovery then restarts, so a child is never published alone.
+   - Instagram image: `image_url` + `caption`. Reel: `media_type=REELS`, `video_url`, `caption`, `share_to_feed`, `thumb_offset` (ms).
+   - Instagram story: `media_type=STORIES` + `image_url` or `video_url`; no caption.
    - YouTube: `videos.insert` resumable upload. Save the session URI in `container_id` before sending bytes.
 7. **processing**: poll every 30 s, at most 10 min per run; then the row stays `processing` and the next run goes on. `publish_sent_at` is written before the publish call.
    - Instagram: poll the container `status_code` every 30 s until `FINISHED` → `POST /{ig-user-id}/media_publish` with `creation_id` → read `permalink`. `ERROR` or `EXPIRED` → error.
@@ -332,6 +333,8 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
    - Remove the one-time public URLs.
 8. **published**: save `remote_id`, `url`, `published_at`; mark slot used; rename the folder (§3.2).
 9. **Error**: `attempts + 1`; < `retries` → `pending`; = `retries` → `failed`. `container_id` and `publish_sent_at` are cleared, so a retry starts a new container. The slot stays open; after `failed` it passes to the next group on the next run.
+   - **Not counted** (`Hold` in `platforms/platform.ts`): token/permission errors (`auth`) and rate or publishing limits (`rate`). The row goes back to `pending` with the error text, `attempts` unchanged, container cleared; the slot stays open. So an expired token never walks the queue into `failed`.
+   - `auth` also marks the profile's Instagram token invalid (`invalid_since` in `secrets.json`). While marked, `publish` skips that queue before recovery: one `warn` event per run ("Instagram token invalid — paste a new token in Accounts; queue skipped"), no state change, no Graph call; **Post now** is refused. Queue and Accounts pages show that line in red. Saving a new token, a successful **Test connection** or a successful refresh clears the mark.
 10. **Publish call throws** (answer lost): the row stays `processing` with `publish_sent_at`; the next run asks the platform (§9.1).
 
 Every state change and slot decision is a row in `event` (English text; the UI translates it, `client/messages.ts`).
@@ -340,17 +343,23 @@ Every state change and slot decision is a row in `event` (English text; the UI t
 
 - Both platforms: `publish_sent_at` is set before the publish call. With it set, recovery only asks `recover()`: published → record; anything else → error, and the retry uses a new container. Publish is never called twice for one container.
 - Instagram: `container_id` is saved before `media_publish`. Recovery reads the container `status_code`:
-  `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media` (latest items, match caption + time) → `published` · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
-  `media_publish` is never called twice for one container.
+  `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media?fields=id,caption,timestamp,permalink` (stories: `/{ig-user-id}/stories`, which `/media` does not list; latest 25, same caption, timestamp ≥ `publish_sent_at` − 2 min, oldest match) → `published`; not found → the row stays, the next run asks again · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
+  `media_publish` is never called twice for one container. The adapter reads the container status right before `media_publish`; `PUBLISHED` → look up the post instead. Network errors: one retry after 2 s for GET calls only; a POST (`media`, `media_publish`) is never repeated inside the adapter.
+- Instagram errors: code 190 → "Instagram token invalid or expired — paste a new token in Accounts"; codes 10 and 200–299 → "Instagram permission missing (…) — paste a new token in Accounts" (both `auth`, not counted). Codes 4, 9 (incl. 2207042 publishing limit), 17, 32, 613, 80002 → "Instagram rate limit (…)" (`rate`, not counted). `is_transient` or codes 1, 2, −1, −2 → "Instagram temporary error (…)" and all other errors: attempts + 1 (§9 step 9).
 - YouTube: recovery sends `PUT <session URI>` with `Content-Range: bytes */<size>`:
   `200`/`201` → upload complete, video ID in body → `published` · `308` → resume from the returned offset · `404` → session gone → check the channel's uploads playlist (`playlistItems.list`, 1 unit) for a video with this title since the upload started → found: `published`; not found: start again.
 
 ### 9.2 One-time public URLs
 
-- Path: `/pub/<token>/<file>`. Token = 32 random bytes, hex.
-- Valid until the container is `FINISHED`/`ERROR`, or 2 h.
-- Only files of the current upload are served.
-- `/pub` runs on its own local port (`pub_port`), separate from the UI port. The tunnel points only at that port, so the UI is never reachable through it.
+- Path: `/pub/<token>/<file>`. Token = 32 random bytes, hex (64 characters). `<file>` = the upload's file name with characters other than `A-Z a-z 0-9 . _ -` replaced by `_`.
+- Valid until the container is `FINISHED`/`ERROR`/`EXPIRED`, or 2 h, whichever comes first. Then 404.
+- Only files of the current upload are served. The request path must equal a registered path as a whole string; it is never turned into a file path, so `..` and encoded forms cannot reach another file.
+- GET and HEAD only (other methods → 405, empty body). One `Range` per request (206; unsatisfiable → 416). `Content-Type`: `image/jpeg` or `video/mp4`. No listing; any other path → 404, empty body. `GET /pub/health` → 204 (tunnel check).
+- `/pub` runs on its own local port (`pub_port`, bound to 127.0.0.1 only), separate from the UI port. The tunnel points only at that port, so the UI is never reachable through it.
+- `/pub` and the tunnel run inside the process that publishes (`publish`, or `serve` for **Post now**). They start with the first upload and stop when no entry is left. The `publish` command stops both before it exits. `serve` stops them on Ctrl+C.
+- `data/tunnel.pid` = `{ pid, port, owner }` of the running cloudflared; deleted when it stops. At the start of every `publish` run and of `serve`: if the file exists, its owner process is gone, the PID is alive and its command line is cloudflared with `--url http://127.0.0.1:<port>`, it is killed (event "stopped a cloudflared left running by an ended run"); then the file is deleted. Spawned with `windowsHide`.
+- Quick mode: if `pub_port` is taken (e.g. `serve` still holds an upload), a free port is used.
+- Code: `src/pub/server.ts` (/pub), `src/pub/tunnel.ts` (cloudflared), `src/pub/expose.ts` (start on demand, stop when empty).
 
 Tunnel modes (`settings.yaml`):
 
@@ -358,14 +367,15 @@ Tunnel modes (`settings.yaml`):
 tunnel:
   mode: quick      # quick | named
   domain: ""       # named only, e.g. media.example.com
+  cloudflared: ""  # path to cloudflared.exe; empty = PATH, then C:\Program Files (x86)\cloudflared
 port: 8420         # UI, 127.0.0.1 only
 pub_port: 8421     # /pub, tunnel only
 ```
 
 | Mode | How | Needs |
 |---|---|---|
-| `quick` (default) | `cloudflared tunnel --url http://127.0.0.1:<pub_port>` starts when an Instagram upload starts, stops after `FINISHED`/`ERROR`. Random `*.trycloudflare.com` address each time. | `cloudflared` only. No Cloudflare account, no domain. |
-| `named` | Your own tunnel + domain, always on. Can also serve the UI remotely (login required). | Cloudflare account + domain. |
+| `quick` (default) | `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<pub_port>` starts when an Instagram upload starts, stops after `FINISHED`/`ERROR`. Random `*.trycloudflare.com` address each time, read from cloudflared's output; ready when `GET <address>/pub/health` answers 204. No address within 60 s → error "tunnel did not start". No program → "cloudflared not found — install it with: winget install Cloudflare.cloudflared". | `cloudflared` only. No Cloudflare account, no domain. |
+| `named` | Your own tunnel + domain, always on; base URL `https://<domain>`, nothing is started. Can also serve the UI remotely (login required; not built yet). | Cloudflare account + domain. |
 
 ## 10. Fit rule (crop or pad)
 
@@ -430,7 +440,7 @@ Second guard: `data/publish.lock` (PID + start time), created with exclusive cre
 
 UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for one group, ignoring the slot, inside the `serve` process with the same lock. Limits and state rules still apply (only `pending`, not paused, no other group of that queue in flight). Refused (409) while a run holds the lock.
 
-Until the Instagram and YouTube adapters exist (steps 4–5), `publish` skips those queues ("adapter not built yet") unless `dev.fake_platforms: true`.
+Instagram uses the real adapter when the profile has a token in `data/secrets.json`; else its queue is skipped ("no token saved"). Until the YouTube adapter exists (step 5), `publish` skips YouTube queues ("adapter not built yet"). `dev.fake_platforms: true` forces the fake for both.
 
 ## 12. UI
 
@@ -527,10 +537,23 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 2. Meta developer app → product "Instagram API" (Instagram Login). Permissions: `instagram_business_basic`, `instagram_business_content_publish`.
 3. App stays in development mode. App roles → add each account as **Instagram Tester** → accept the invite in Instagram. Own accounts need no app review.
 4. Token:
-   - Tunnel `quick`: Meta app dashboard → Instagram API setup → **Generate token** for the account → paste into **Accounts**. (Instagram OAuth needs a fixed https redirect; a quick tunnel address changes every time.)
-   - Tunnel `named`: **Connect** button, OAuth redirect `https://<domain>/oauth/instagram/callback`.
-5. Tokens last 60 days. `refresh-tokens` refreshes daily. **Accounts** shows the expiry date.
-6. **Check**: `content_publishing_limit` call succeeds.
+   - Tunnel `quick`: Meta app dashboard → Instagram API setup → **Generate token** for the account → paste into **Accounts** → **Save token**. The server calls `GET /me?fields=user_id,username`, saves token + user ID + username in `data/secrets.json` and writes `instagram.account` in `profile.yaml`. (Instagram OAuth needs a fixed https redirect; a quick tunnel address changes every time.)
+   - Tunnel `named`: **Connect** button, OAuth redirect `https://<domain>/oauth/instagram/callback`. Not built yet: the button is shown disabled.
+   - **Disconnect** removes the token. `instagram.account` stays in `profile.yaml`; the Instagram queue shows "no token" until a token is pasted again.
+5. Tokens last 60 days. `refresh-tokens` (daily) refreshes every token saved or refreshed ≥ 24 h ago (Meta refuses younger ones) and stores the new expiry. **Accounts** shows username, user ID, the last 4 token characters and the expiry: "about 60 days from <saved date>" for a pasted token, the exact date after the first refresh.
+6. **Test connection** (= **Check**): `content_publishing_limit` call succeeds; shows posts used / allowed in 24 h.
+
+`data/secrets.json`:
+
+```json
+{ "version": 1, "profiles": { "cooking": { "instagram": {
+  "token": "…", "user_id": "17841400000000000", "username": "cook", "saved_at": "2026-12-15T10:00:00.000Z", "expires_at": null } } } }
+```
+
+- Written to a temp file (mode 0600 where the OS supports it) and renamed. Then on Windows: `icacls <file> /inheritance:r /grant:r <USERDOMAIN>\<USERNAME>:F` (no shell). If it fails: a `warn` event "secrets.json: could not limit access to your Windows user (icacls: …)" and the write still counts.
+- `invalid_since`: set on a token/permission error (§9 step 9); the Instagram queue is skipped until it is cleared.
+- Never sent to the browser. Tokens are removed (`[token]`) from every error text, event row, console line and post `error` (`src/config/redact.ts`).
+- Graph calls send the token in `Authorization: Bearer`, never in a URL, except `refresh_access_token`, which takes it as the `access_token` query parameter (only form in Meta's reference).
 
 ### 14.2 YouTube
 
@@ -558,13 +581,17 @@ media-poster/              ← repo root
     publish/              slots, queue, state machine, recovery
     platforms/
       platform.ts         interface below
-      instagram.ts
+      graph.ts            graph.instagram.com client, error mapping
+      instagram.ts        adapter; igMedia.ts: container params, post lookup
+      igAccount.ts        /me, content_publishing_limit, refresh_access_token
+      refresh.ts          refresh-tokens
       youtube.ts
       fake.ts             used by tests
     media/                ffprobe, fit rule, ffmpeg commands
     shared/               pure code used by Node and the browser (/shared/*.ts): limits, text rules, fit math, §5.1 rules, wizard draft
     store/                SQLite
-    web/                  server, pages, wizard, setup, /pub, /oauth
+    pub/                  /pub server, tunnel (cloudflared), start/stop on demand
+    web/                  server, pages, wizard, setup, accounts, /oauth
   tests/
   scripts/
     install.ps1           §19.1
@@ -586,8 +613,8 @@ interface PlatformAdapter {
 ```
 
 - `validate` is not part of it: `plan` checks every rule (§6) with the shared rules.
-- `Job` = profile, group ID, platform, account, group folder, parsed config, container ID.
-- `platforms/registry.ts` gives the adapter per platform (null = not built). `fake.ts`: injectable delays (polls before ready), errors per call, crash points, quota, a count of real publishes per group and of publish calls per container; state in memory or in a JSON file.
+- `Job` = profile, group ID, platform, account, group folder, parsed config, container ID, `publish_sent_at`.
+- `platforms/registry.ts` gives the adapter per (platform, profile) (null = not built, or no Instagram token). `fake.ts`: injectable delays (polls before ready), errors per call, crash points, quota, a count of real publishes per group and of publish calls per container; state in memory or in a JSON file.
 
 ## 16. Tests
 
@@ -616,12 +643,24 @@ Before go-live: **Test connection** per account; `publish --dry-run`.
 
 ## 18. Check against current docs at build time
 
-- Instagram publish limit per 24 h (Meta pages say 50 and 100). Read `content_publishing_limit` at runtime either way.
+Checked in step 4 (Dec 2026, Graph API `v27.0`), from Meta's developer docs:
+
+- [x] Host `graph.instagram.com`, version `v27.0` in the examples (`GRAPH_VERSION` in `platforms/graph.ts`).
+- [x] `POST /{ig-user-id}/media`: `image_url` (JPEG only), `video_url`, `media_type` `REELS` | `STORIES` | `CAROUSEL` (+ `VIDEO` for video containers), `is_carousel_item`, `children` (up to 20, was 10), `caption` (not on carousel children), `share_to_feed` (reels), `thumb_offset` (ms). The parameter table is on the Facebook Login reference page; the Instagram Login page uses the same names.
+- [x] Container `GET /{id}?fields=status_code,status`: `IN_PROGRESS`, `FINISHED`, `PUBLISHED`, `ERROR`, `EXPIRED` (not published within 24 h); `status` = error subcode text. Meta suggests polling once a minute for ≤ 5 min; we poll every 30 s for ≤ 10 min per run.
+- [x] `POST /{ig-user-id}/media_publish` with `creation_id` → media ID; `GET /{media-id}?fields=permalink`.
+- [x] `GET /{ig-user-id}/content_publishing_limit?fields=quota_usage,config` → `data[0].quota_usage`, `data[0].config.quota_total` (docs: 50), `quota_duration` 86400.
+- [x] `GET /me?fields=user_id,username`: `user_id` is the professional account ID used in `/{ig-user-id}/…`; `id` is app-scoped.
+- [x] `GET /refresh_access_token?grant_type=ig_refresh_token&access_token=…`: token ≥ 24 h old and not expired; answer `access_token`, `expires_in` (s); new token valid 60 days.
+- [x] `Authorization: Bearer <token>` is shown for `/media` and `/media_publish` on `graph.instagram.com`. `/me` and `refresh_access_token` examples use the query parameter; we use the header for `/me` (verify on the first live test) and the query parameter for refresh.
+- [x] `GET /{ig-user-id}/media` does not list stories → story recovery reads `/{ig-user-id}/stories`.
+- [ ] Not stated in the docs: whether carousel children must be `FINISHED` before the parent (we wait), whether stories take a caption (we send none).
+- [ ] Instagram publish limit per 24 h (Meta pages say 50 and 100). Read `content_publishing_limit` at runtime either way.
 - Instagram limits for reels, stories, carousel items: duration, file size, bitrate.
 - YouTube `videos.insert` cost (1,600 units) and default quota (10,000/day).
 - YouTube Shorts rule (vertical or square, ≤ 3 min).
-- Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses.
-- Meta dashboard **Generate token** (Instagram Login, tester account) returns a long-lived 60-day token that `refresh_access_token` can refresh.
+- [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test.
+- [ ] Meta dashboard **Generate token** (Instagram Login, tester account) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
 - `conhost.exe --headless` starts Node with no console window on Windows 10 and 11. (The budget site uses a `.vbs` file; VBScript is being removed from Windows, so the shared installer does not use it.)
 - winget package IDs: `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`. Which of them need an admin prompt.
 

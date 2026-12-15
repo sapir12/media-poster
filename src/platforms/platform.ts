@@ -22,6 +22,8 @@ export interface Job {
   dir: string;
   config: Config;
   containerId: string | null;
+  // When publish was sent (DESIGN §9.1); recovery looks for the post from this time on.
+  publishSentAt?: string | null;
 }
 
 export type PollResult = 'processing' | 'ready' | { error: string };
@@ -42,9 +44,21 @@ export interface PlatformAdapter {
   recover(job: Job): Promise<RecoverResult>;
   // Posts the account may still make now.
   quotaLeft(account: string): Promise<number>;
+  // A reason the account cannot post now (e.g. token marked invalid); the run skips the queue.
+  blocked?(): string | null;
 }
 
-export type Registry = (platform: Platform) => PlatformAdapter | null;
+// auth: token invalid or missing a permission · rate: rate or publishing limit.
+// Such an error does not count as an attempt; the row goes back to pending and the slot stays open.
+export type Hold = 'auth' | 'rate';
+
+export function holdOf(e: unknown): Hold | null {
+  const h = e && typeof e === 'object' ? (e as { hold?: unknown }).hold : null;
+  return h === 'auth' || h === 'rate' ? h : null;
+}
+
+// null = no adapter for this platform, or the profile has no token.
+export type Registry = (platform: Platform, profile: string) => PlatformAdapter | null;
 
 // Stops the run at once and leaves the state as it is, like a killed process. Used by tests.
 export class Abort extends Error {}

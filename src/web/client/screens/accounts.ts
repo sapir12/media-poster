@@ -1,44 +1,134 @@
-import { call, get } from '../api.ts';
+import { ApiError, call, get } from '../api.ts';
+import { ltr, ltrText } from '../bidi.ts';
 import { clear, h } from '../dom.ts';
-import { t } from '../i18n.ts';
-import { button, errorBox, field, FormErrors, loading, textInput, toast } from '../ui.ts';
-import type { ProfileEntry, Profile } from '../../types.ts';
+import { t, tf } from '../i18n.ts';
+import { button, confirmDialog, errorBox, errorText, field, FormErrors, loading, textInput, toast } from '../ui.ts';
+import type { IgAccountView, IgTestResult, ProfileEntry, Profile } from '../../types.ts';
 
-function tokenRow(): HTMLElement {
-  return h('p', { class: 'field' }, h('span', { class: 'label' }, `${t('accounts.token')}: `),
-    h('span', { class: 'chip chip-off' }, t('accounts.notConnected')));
+const DAY_MS = 86_400_000;
+const pad = (n: number): string => String(n).padStart(2, '0');
+const dateText = (iso: string): string => {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+const path = (id: string, rest: string): string => `/api/profiles/${encodeURIComponent(id)}/instagram/${rest}`;
+
+function row(label: string, value: HTMLElement | string): HTMLElement {
+  return h('p', { class: 'field' }, h('span', { class: 'label' }, `${label}: `), value);
 }
 
-function accountCard(id: string, p: Profile): HTMLElement {
+function expiry(v: IgAccountView): HTMLElement | string {
+  if (v.expiresAt) return ltr(dateText(v.expiresAt));
+  if (!v.savedAt) return '';
+  const expires = dateText(new Date(Date.parse(v.savedAt) + 60 * DAY_MS).toISOString());
+  return tf('accounts.expiresAbout', { date: ltrText(expires), saved: ltrText(dateText(v.savedAt)) });
+}
+
+function igStatus(v: IgAccountView): HTMLElement {
+  if (!v.connected) {
+    return row(t('accounts.status'), h('span', { class: 'chip chip-off' }, t('accounts.notConnected')));
+  }
+  return h('div', null,
+    v.invalidSince ? h('p', { class: 'form-error', role: 'alert' }, t('ig.tokenInvalid')) : null,
+    row(t('accounts.user'), ltr(`@${v.username}`)),
+    row(t('accounts.userId'), ltr(v.userId)),
+    row(t('accounts.tokenTail'), ltr(v.tokenTail)),
+    row(t('accounts.token'), expiry(v)));
+}
+
+function igBlock(id: string, view: IgAccountView): HTMLElement {
+  const wrap = h('div', null);
+  const render = (v: IgAccountView): void => {
+    clear(wrap);
+    const box = errorBox();
+    const errors = new FormErrors(box);
+    const input = h('input', {
+      type: 'password', class: 'input', autocomplete: 'off', spellcheck: 'false', dir: 'ltr',
+    });
+    const fail = (e: unknown) => errors.show(e);
+    const save = button(t('accounts.saveToken'), () => {
+      errors.clear();
+      call<IgAccountView>('PUT', path(id, 'token'), { token: input.value })
+        .then((next) => {
+          toast(t('accounts.tokenSaved'));
+          render(next);
+        })
+        .catch(fail);
+    }, 'btn btn-primary');
+    const test = button(t('accounts.test'), () => {
+      errors.clear();
+      call<IgTestResult>('POST', path(id, 'test'))
+        .then((r) => {
+          toast(tf('accounts.testOk', { used: ltrText(r.used), total: ltrText(r.total) }));
+          if (v.invalidSince) render({ ...v, invalidSince: null });
+        })
+        .catch((e: unknown) => {
+          toast(errorText(e), true);
+          if (e instanceof ApiError && e.code === 'igAuth' && !v.invalidSince) render({ ...v, invalidSince: new Date().toISOString() });
+        });
+    });
+    const disconnect = button(t('accounts.disconnect'), () => {
+      void confirmDialog(t('accounts.disconnect'), t('accounts.disconnectAsk'), t('accounts.disconnect')).then((ok) => {
+        if (!ok) return;
+        call<IgAccountView>('DELETE', path(id, 'token'))
+          .then((next) => {
+            toast(t('accounts.disconnected'));
+            render(next);
+          })
+          .catch(fail);
+      });
+    });
+    test.disabled = !v.connected;
+    disconnect.disabled = !v.connected;
+    const connect = h('button', { type: 'button', class: 'btn', disabled: true }, t('accounts.connect'));
+    wrap.append(
+      igStatus(v),
+      errors.add('token', field(t('accounts.igToken'), input, t('accounts.igTokenHint'))).wrap,
+      box,
+      h('p', { class: 'actions' }, save, test, disconnect),
+      h('p', { class: 'actions' }, connect, h('span', { class: 'hint' }, t('accounts.connectLater'))),
+    );
+  };
+  render(view);
+  return wrap;
+}
+
+function youtubeBlock(id: string, p: Profile): HTMLElement {
   const box = errorBox();
   const errors = new FormErrors(box);
-  const ig = textInput(p.instagram.account, { inputmode: 'numeric' });
   const yt = textInput(p.youtube.channel);
   const save = button(t('common.save'), () => {
     errors.clear();
-    call<ProfileEntry>('PUT', `/api/profiles/${encodeURIComponent(id)}/accounts`,
-      { instagram: { account: ig.value.trim() }, youtube: { channel: yt.value.trim() } })
+    call<ProfileEntry>('PUT', `/api/profiles/${encodeURIComponent(id)}/accounts`, { youtube: { channel: yt.value.trim() } })
       .then(() => toast(t('common.saved')))
       .catch((e: unknown) => errors.show(e));
   }, 'btn btn-primary');
+  return h('div', null,
+    errors.add('youtube.channel', field(t('accounts.ytChannel'), yt)).wrap,
+    row(t('accounts.token'), h('span', { class: 'chip chip-off' }, t('accounts.notConnected'))),
+    box, save);
+}
+
+function accountCard(id: string, p: Profile, ig: IgAccountView): HTMLElement {
   return h('section', { class: 'card' },
     h('h2', null, h('bdi', null, id)),
-    h('h3', null, t('platform.instagram')),
-    errors.add('instagram.account', field(t('accounts.igAccount'), ig)).wrap, tokenRow(),
-    h('h3', null, t('platform.youtube')),
-    errors.add('youtube.channel', field(t('accounts.ytChannel'), yt)).wrap, tokenRow(),
-    box, save);
+    h('h3', null, t('platform.instagram')), igBlock(id, ig),
+    h('h3', null, t('platform.youtube')), youtubeBlock(id, p));
 }
 
 export async function accountsScreen(main: HTMLElement): Promise<void> {
   loading(main);
-  const profiles = await get<ProfileEntry[]>('/api/profiles');
+  const [profiles, igs] = await Promise.all([
+    get<ProfileEntry[]>('/api/profiles'), get<IgAccountView[]>('/api/accounts/instagram'),
+  ]);
   clear(main);
   main.append(h('h1', null, t('nav.accounts')), h('p', { class: 'hint' }, t('accounts.hint')));
   if (profiles.length === 0) main.append(h('p', { class: 'card' }, t('library.noProfiles')));
   for (const p of profiles) {
+    const ig = igs.find((x) => x.profile === p.id)
+      ?? { profile: p.id, connected: false, username: '', userId: '', tokenTail: '', invalidSince: null, savedAt: null, expiresAt: null };
     main.append(p.profile
-      ? accountCard(p.id, p.profile)
+      ? accountCard(p.id, p.profile, ig)
       : h('section', { class: 'card' }, h('h2', null, h('bdi', null, p.id)), h('p', { class: 'form-error', dir: 'auto' }, p.error ?? '')));
   }
 }

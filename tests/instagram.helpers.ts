@@ -1,0 +1,111 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setIgSecret } from '../src/config/secrets.ts';
+import { parseSettings, type Settings } from '../src/config/settings.ts';
+import type { MediaInfo } from '../src/media/probe.ts';
+import { planAll } from '../src/plan/plan.ts';
+import { registry } from '../src/platforms/registry.ts';
+import type { Registry } from '../src/platforms/platform.ts';
+import { makeDeps, type Deps } from '../src/publish/deps.ts';
+import { publishRun } from '../src/publish/run.ts';
+import { createExposer, type Exposer } from '../src/pub/expose.ts';
+import { open, type Store } from '../src/store/store.ts';
+import { startFakeGraph, type FakeGraph } from './fakeGraph.ts';
+import { fakeProbe, write } from './helpers.ts';
+import { fakeConvert, local, TZ } from './publish.helpers.ts';
+
+export const TOKEN = 'IGAAtestTOKEN0123456789abcdefSECRET';
+export const USER = '17841400000000178';
+
+export interface GroupSpec {
+  files: Record<string, MediaInfo>;
+  instagram: string[];
+}
+
+export interface IgFixture {
+  settings: Settings;
+  store: Store;
+  graph: FakeGraph;
+  exposer: Exposer;
+  tunnels: { opened: number; stopped: number };
+  clock: { t: number };
+  lines: string[];
+  deps: Deps;
+  real: Registry;
+  post: (groupId: string) => ReturnType<typeof publishRun>;
+  run: () => ReturnType<typeof publishRun>;
+  row: (groupId: string) => ReturnType<Store['getPost']>;
+}
+
+export async function igFixture(t: { after: (fn: () => Promise<void>) => void }, groups: Record<string, GroupSpec>): Promise<IgFixture> {
+  const home = mkdtempSync(join(tmpdir(), 'media-poster-ig-'));
+  const settings = parseSettings('', home);
+  const profileDir = join(settings.paths.media, 'cooking');
+  write(join(profileDir, 'profile.yaml'), [
+    'name: cooking', 'instagram:', `  account: "${USER}"`, '  slots: { every: 8h }', 'youtube:', '  channel: ""', '',
+  ].join('\n'));
+  const table: Record<string, MediaInfo> = {};
+  for (const [id, g] of Object.entries(groups)) {
+    for (const [name, info] of Object.entries(g.files)) {
+      write(join(profileDir, id, name), 'source');
+      table[name] = info;
+    }
+    const readme = ['---', `media: [${Object.keys(g.files).join(', ')}]`, 'instagram:', ...g.instagram.map((l) => `  ${l}`), '---', ''];
+    write(join(profileDir, id, 'README.md'), readme.join('\n'));
+  }
+  const store = open(':memory:');
+  await planAll({ settings, settingsBytes: Buffer.alloc(0), store, probe: fakeProbe(table) });
+  const clock = { t: local(2026, 12, 15, 18, 5) };
+  const now = () => new Date(clock.t);
+  const graph = await startFakeGraph({ token: TOKEN, userId: USER, username: 'cook', now });
+  setIgSecret(settings.paths.data, 'cooking', {
+    token: TOKEN, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null,
+  });
+  const tunnels = { opened: 0, stopped: 0 };
+  const exposer = createExposer({
+    port: 0,
+    openTunnel: async (port) => {
+      tunnels.opened++;
+      return { url: `http://127.0.0.1:${port}`, stop: async () => { tunnels.stopped++; } };
+    },
+  });
+  t.after(async () => {
+    await exposer.close();
+    await graph.close();
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const lines: string[] = [];
+  const fast = async () => undefined;
+  const real = registry(settings, { graphBase: graph.url, exposer, sleep: fast, childPollMs: 0 });
+  const deps = makeDeps(settings, store, {
+    adapters: real,
+    now,
+    tz: TZ,
+    sleep: async (ms) => { clock.t += ms; },
+    convert: fakeConvert,
+    print: (l) => { lines.push(l); },
+  });
+  return {
+    settings, store, graph, exposer, tunnels, clock, lines, deps, real,
+    post: (groupId) => publishRun(deps, { profile: 'cooking', groupId, platform: 'instagram' }),
+    run: () => publishRun(deps),
+    row: (groupId) => store.getPost({ profile: 'cooking', groupId, platform: 'instagram' }),
+  };
+}
+
+// Every text a user or a log could see: console, run lines, events, row errors.
+export function allOutput(f: IgFixture, consoleText: string[]): string {
+  const events = f.store.listEvents().map((e) => e.message);
+  const errors = (f.store.db.prepare('SELECT error FROM post').all() as { error: string | null }[]).map((r) => r.error ?? '');
+  return [...consoleText, ...f.lines, ...events, ...errors].join('\n');
+}
+
+export function captureConsole(t: { after: (fn: () => void) => void }): string[] {
+  const out: string[] = [];
+  const saved = { log: console.log, error: console.error, warn: console.warn };
+  for (const k of ['log', 'error', 'warn'] as const) console[k] = (...a: unknown[]) => { out.push(a.map(String).join(' ')); };
+  t.after(() => Object.assign(console, saved));
+  return out;
+}

@@ -22,7 +22,7 @@ function platformOf(v: string): Platform {
 
 export function registerQueue(r: Router, ctx: WebContext): void {
   const settings = () => ctx.load().settings;
-  const adapters = () => ctx.publishOverrides.adapters ?? registry(settings());
+  const adapters = () => ctx.publishOverrides.adapters ?? registry(settings(), { graphBase: ctx.graphBase });
   const busy = () => ctx.publishing !== null || lockHeld(settings().paths.data, ctx.now());
 
   const queueOf = (q: Req): { profile: string; platform: Platform } => {
@@ -83,8 +83,13 @@ export function registerQueue(r: Router, ctx: WebContext): void {
     if (busy()) throw new HttpError(409, 'publishBusy', 'a publish run is working now');
     if (row.state !== 'pending') throw new HttpError(409, 'notPending', `the group is ${row.state}`);
     if (row.paused) throw new HttpError(409, 'paused', 'the group is paused');
-    if (!adapters()(key.platform)) throw new HttpError(409, 'notBuilt', 'posting to this platform is not built yet');
-    const deps = makeDeps(settings(), ctx.store, { now: ctx.now, tz: ctx.tz, print: () => undefined, ...ctx.publishOverrides });
+    if (!adapters()(key.platform, key.profile)) {
+      if (key.platform === 'instagram') throw new HttpError(409, 'noToken', 'no Instagram token saved for this profile');
+      throw new HttpError(409, 'notBuilt', 'posting to this platform is not built yet');
+    }
+    const deps = makeDeps(settings(), ctx.store, {
+      now: ctx.now, tz: ctx.tz, print: () => undefined, adapters: adapters(), ...ctx.publishOverrides,
+    });
     ctx.publishing = publishRun(deps, key)
       .catch((e: unknown) => ctx.store.logEvent(key, 'error', `publish: ${(e as Error).message}`))
       .finally(() => { ctx.publishing = null; });

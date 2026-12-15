@@ -11,7 +11,7 @@ export interface Settings {
   paths: { data: string; media: string };
   port: number;
   pub_port: number;
-  tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string };
+  tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string; cloudflared: string };
   language: Language;
   fit_crop_max: number;
   retries: number;
@@ -50,6 +50,7 @@ export function parseSettings(text: string, home: string): Settings {
     tunnel: {
       mode: oneOf(tunnel, 'mode', 'tunnel', TUNNEL_MODES, 'quick'),
       domain: str(tunnel, 'domain', 'tunnel', ''),
+      cloudflared: str(tunnel, 'cloudflared', 'tunnel', ''),
     },
     language: oneOf(root, 'language', '', LANGUAGES, 'en'),
     fit_crop_max: num(root, 'fit_crop_max', '', 0.2, 0, 1),

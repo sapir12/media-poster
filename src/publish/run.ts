@@ -5,7 +5,7 @@ import { change, slotHistory, useSlot } from '../store/posts.ts';
 import { PLATFORMS, type Platform, type PostRow } from '../store/store.ts';
 import { log, STALE_MS, type Deps, type Queue } from './deps.ts';
 import { acquireLock } from './lock.ts';
-import { currentDue, fail, jobFor, keyOf, post, processing, record } from './post.ts';
+import { currentDue, fail, failOrHold, jobFor, keyOf, post, processing, record } from './post.ts';
 import { accountOf, listProfileInfos, ruleOf, type ProfileInfo } from './profiles.ts';
 import { inFlight, isPickable, ordered } from './queue.ts';
 import { groupFolders, renameGroups } from './rename.ts';
@@ -62,7 +62,7 @@ async function recoverContainer(d: Deps, q: Queue, row: PostRow): Promise<boolea
     return false;
   } catch (e) {
     if (e instanceof Abort) throw e;
-    fail(d, key, 'uploading', row.attempts, text(e), null);
+    failOrHold(d, key, 'uploading', row.attempts, e, null);
     return true;
   }
 }
@@ -80,7 +80,7 @@ async function recover(d: Deps, q: Queue): Promise<boolean> {
           await processing(d, q, key, job, row.attempts, currentDue(d, q));
         } catch (e) {
           if (e instanceof Abort) throw e;
-          fail(d, key, 'processing', row.attempts, text(e), null);
+          failOrHold(d, key, 'processing', row.attempts, e, null);
         }
       }
       return false;
@@ -99,8 +99,10 @@ async function recover(d: Deps, q: Queue): Promise<boolean> {
 }
 
 async function runQueue(d: Deps, q: Queue): Promise<void> {
-  if (!(await recover(d, q)) || !q.rule) return;
   const qkey = { profile: q.profile, platform: q.platform };
+  const blocked = q.adapter.blocked?.();
+  if (blocked) return log(d, qkey, 'warn', `${blocked}; queue skipped`);
+  if (!(await recover(d, q)) || !q.rule) return;
   const view = slotView(q.rule, slotHistory(d.store, q.profile, q.platform), d.now().getTime(), d.tz);
   if (view.skip) {
     if (useSlot(d.store, q.profile, q.platform, view.skip, null, 'skipped')) {
@@ -137,9 +139,10 @@ function queueOf(d: Deps, p: ProfileInfo, platform: Platform, notBuilt: Set<Plat
   if (!p.profile) return null;
   const account = accountOf(p.profile, platform);
   if (!account) return null;
-  const adapter = d.adapters(platform);
+  const adapter = d.adapters(platform, p.id);
   if (!adapter) {
-    if (!notBuilt.has(platform)) d.print(`${platform}: adapter not built yet; its queues are skipped`);
+    if (platform === 'instagram') d.print(`${p.id}  instagram: no token saved; paste one in Accounts; queue skipped`);
+    else if (!notBuilt.has(platform)) d.print(`${platform}: adapter not built yet; its queues are skipped`);
     notBuilt.add(platform);
     return null;
   }
@@ -160,13 +163,12 @@ async function runAll(d: Deps): Promise<RunResult> {
     }
     renames(d, p);
     for (const platform of PLATFORMS) {
-      const q = queueOf(d, p, platform, notBuilt);
-      if (!q) continue;
       try {
-        await runQueue(d, q);
+        const q = queueOf(d, p, platform, notBuilt);
+        if (q) await runQueue(d, q);
       } catch (e) {
         if (e instanceof Abort) throw e;
-        log(d, { profile: q.profile, platform }, 'error', `publish: ${text(e)}`);
+        log(d, { profile: p.id, platform }, 'error', `publish: ${text(e)}`);
       }
     }
   }
@@ -183,7 +185,9 @@ async function postNow(d: Deps, t: Target): Promise<RunResult> {
   if (!p?.profile) return refuse('profile not found');
   if (!accountOf(p.profile, t.platform)) return refuse('not connected');
   const q = queueOf(d, p, t.platform, new Set());
-  if (!q) return refuse('adapter not built yet');
+  if (!q) return refuse(t.platform === 'instagram' ? 'no token saved' : 'adapter not built yet');
+  const blocked = q.adapter.blocked?.();
+  if (blocked) return refuse(blocked);
   const row = d.store.getPost(t);
   if (!row) return refuse('no such group on this platform');
   if (row.state !== 'pending') return refuse(`state is ${row.state}`);

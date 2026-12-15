@@ -105,3 +105,22 @@ export interface QueueList {
   retries: number;
   queues: QueueViewT[];
 }
+
+// Accounts page: what the browser may see of a saved Instagram token. Never the token itself.
+export interface IgAccountView {
+  profile: string;
+  connected: boolean;
+  username: string;
+  userId: string;
+  tokenTail: string;
+  // Set when Meta refused the token; the Instagram queue is skipped until a new token or a good Test connection.
+  invalidSince: string | null;
+  savedAt: string | null;
+  // Known after the first refresh; null = estimate 60 days from savedAt.
+  expiresAt: string | null;
+}
+
+export interface IgTestResult {
+  used: number;
+  total: number;
+}

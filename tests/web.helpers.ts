@@ -19,9 +19,11 @@ export interface Running {
   api: (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 }
 
-export async function start(t: { after: (fn: () => Promise<void>) => void }, probe?: Probe, publish?: Partial<Deps>): Promise<Running> {
+export async function start(
+  t: { after: (fn: () => Promise<void>) => void }, probe?: Probe, publish?: Partial<Deps>, graphBase?: string,
+): Promise<Running> {
   const home = mkdtempSync(join(tmpdir(), 'media-poster-web-'));
-  const web = createWebServer({ home, probe, publish });
+  const web = createWebServer({ home, probe, publish, graphBase });
   await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await web.close();

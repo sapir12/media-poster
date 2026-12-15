@@ -3,10 +3,14 @@ import { join } from 'node:path';
 import { homeDir } from './config/home.ts';
 import { loadSettings } from './config/settings.ts';
 import { registry } from './platforms/registry.ts';
+import { closeProcessExposer } from './pub/expose.ts';
+import { stopOrphanTunnel } from './pub/orphan.ts';
 import { makeDeps } from './publish/deps.ts';
 import { dryRunLines } from './publish/dryRun.ts';
 import { publishRun, type Target } from './publish/run.ts';
 import { localZone } from './publish/time.ts';
+import { refreshTokens } from './platforms/refresh.ts';
+import { redact } from './config/redact.ts';
 import { open, PLATFORMS, type Platform } from './store/store.ts';
 
 export const PUBLISH_USAGE = 'publish [--dry-run] | publish --group <profile>/<group id> --platform instagram|youtube';
@@ -47,9 +51,23 @@ export async function runPublishCli(args: PublishArgs): Promise<number> {
   }
   const store = open(dbPath);
   try {
+    await stopOrphanTunnel(settings.paths.data, (m) => store.logEvent({}, 'warn', m));
     const result = await publishRun(makeDeps(settings, store), args.target);
     return result.status === 'done' ? 0 : result.status === 'locked' ? 3 : 1;
   } finally {
+    await closeProcessExposer();
     store.close();
   }
+}
+
+// Exit code 0 even when one profile fails; each result is printed.
+export async function runRefreshCli(): Promise<number> {
+  const { settings } = loadSettings(homeDir());
+  const store = open(join(settings.paths.data, 'state.sqlite'));
+  try {
+    await refreshTokens({ dataDir: settings.paths.data, now: () => new Date(), print: (l) => console.log(redact(l)), store });
+  } finally {
+    store.close();
+  }
+  return 0;
 }

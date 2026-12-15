@@ -96,12 +96,13 @@ test('post now: ignores the slot, keeps state rules and limits', async (t) => {
   assert.equal((await f.run({ profile: 'cooking', groupId: A, platform: 'instagram' })).status, 'refused');
 });
 
-test('without dev.fake_platforms the queues are skipped: adapter not built yet', async (t) => {
+test('with no adapter the queues are skipped: Instagram has no token, YouTube is not built yet', async (t) => {
   const f = await fixture(t);
   f.deps.adapters = () => null;
   await f.run();
   assert.equal(state(f, A, 'instagram')?.state, 'pending');
-  assert.equal(f.lines.filter((l) => /adapter not built yet/.test(l)).length, 2);
+  assert.equal(f.lines.filter((l) => /instagram: no token saved/.test(l)).length, 1);
+  assert.equal(f.lines.filter((l) => /youtube: adapter not built yet/.test(l)).length, 1);
 });
 
 test('lock: a live lock stops a second run; a dead or old lock is taken over', async (t) => {

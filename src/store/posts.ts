@@ -1,5 +1,6 @@
 // Row changes used by publish and the Queue page. Each state change checks the state it expects,
 // so a row changed by another process (plan, the UI) is left alone.
+import { redact } from '../config/redact.ts';
 import type { History } from '../publish/slots.ts';
 import type { Level, Platform, PostKey, PostRow, State, Store } from './store.ts';
 
@@ -18,7 +19,7 @@ const keyArgs = (k: PostKey): string[] => [k.profile, k.groupId, k.platform];
 export function change(store: Store, key: PostKey, from: State, fields: RowFields, now: Date, note?: Note): boolean {
   const cols = Object.keys(fields) as (keyof RowFields)[];
   const sets = [...cols.map((c) => `${c} = ?`), 'updated_at = ?'].join(', ');
-  const values = cols.map((c) => fields[c] ?? null);
+  const values = cols.map((c) => (c === 'error' && fields.error ? redact(fields.error) : fields[c] ?? null));
   return store.transaction(() => {
     const r = store.db.prepare(`UPDATE post SET ${sets} WHERE ${KEY} AND state = ?`)
       .run(...values, now.toISOString(), ...keyArgs(key), from);

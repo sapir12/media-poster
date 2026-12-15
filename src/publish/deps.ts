@@ -1,5 +1,6 @@
 import { renameSync } from 'node:fs';
 import type { Slots } from '../config/profile.ts';
+import { redact } from '../config/redact.ts';
 import type { Settings } from '../config/settings.ts';
 import type { PlatformAdapter, Registry } from '../platforms/platform.ts';
 import { registry } from '../platforms/registry.ts';
@@ -41,13 +42,13 @@ export function makeDeps(settings: Settings, store: Store, over: Partial<Deps> =
   return {
     settings,
     store,
-    adapters: registry(settings),
+    adapters: registry(settings, { warn: (m) => store.logEvent({}, 'warn', m) }),
     now: () => new Date(),
     tz: localZone(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     convert: ffmpegConvert(settings.encode),
     rename: renameSync,
-    print: (line) => console.log(line),
+    print: (line) => console.log(redact(line)),
     pollEveryMs: 30_000,
     pollMaxMs: 10 * 60_000,
     ...over,
@@ -56,5 +57,5 @@ export function makeDeps(settings: Settings, store: Store, over: Partial<Deps> =
 
 export function log(d: Deps, key: Partial<PostKey>, level: Level, message: string): void {
   d.store.logEvent(key, level, message);
-  d.print([key.profile ?? '-', key.groupId ?? '-', key.platform ?? '-', level, message].join('  '));
+  d.print([key.profile ?? '-', key.groupId ?? '-', key.platform ?? '-', level, redact(message)].join('  '));
 }

@@ -1,8 +1,9 @@
+import { redact } from './config/redact.ts';
 import { formatLine, runPlan } from './app.ts';
-import { parsePublishArgs, PUBLISH_USAGE, runPublishCli } from './publishCli.ts';
+import { parsePublishArgs, PUBLISH_USAGE, runPublishCli, runRefreshCli } from './publishCli.ts';
 import { serve } from './serve.ts';
 
-const USAGE = `usage: cli.ts plan [--media <dir>] | serve | ${PUBLISH_USAGE}`;
+const USAGE = `usage: cli.ts plan [--media <dir>] | serve | refresh-tokens | ${PUBLISH_USAGE}`;
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -10,6 +11,7 @@ async function main(argv: string[]): Promise<number> {
     await serve();
     return 0;
   }
+  if (command === 'refresh-tokens' && rest.length === 0) return runRefreshCli();
   if (command === 'publish') {
     const args = parsePublishArgs(rest);
     if (!args) {
@@ -38,7 +40,7 @@ async function main(argv: string[]): Promise<number> {
 main(process.argv.slice(2)).then(
   (code) => { process.exitCode = code; },
   (e: unknown) => {
-    console.error((e as Error).message);
+    console.error(redact((e as Error).message));
     process.exitCode = 1;
   },
 );
