@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS slot_used (
   PRIMARY KEY (profile, platform, slot_at)
 );
 
+-- YouTube quota used per Pacific-time day (DESIGN §9 step 3). bucket: uploads | units.
+CREATE TABLE IF NOT EXISTS yt_quota (
+  day TEXT NOT NULL, bucket TEXT NOT NULL, used INTEGER NOT NULL,
+  PRIMARY KEY (day, bucket)
+);
+
 CREATE TABLE IF NOT EXISTS event (
   at TEXT, profile TEXT, group_id TEXT, platform TEXT, level TEXT, message TEXT
 );

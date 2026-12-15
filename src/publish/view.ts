@@ -23,7 +23,7 @@ export interface QueueView {
   profile: string;
   platform: Platform;
   adapter: boolean;
-  // Why the queue is skipped now (e.g. Instagram token invalid), or null.
+  // Why the queue is skipped now (e.g. the token or sign-in is marked invalid), or null.
   blocked: string | null;
   rule: Slots | null;
   due: string | null;

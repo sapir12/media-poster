@@ -1,7 +1,8 @@
 import { call, get } from '../api.ts';
 import { folderEl, ltrText } from '../bidi.ts';
 import { clear, h } from '../dom.ts';
-import { t, tf, type Key } from '../i18n.ts';
+import { lang, t, tf, type Key } from '../i18n.ts';
+import { translateMessage } from '../messages.ts';
 import { button, confirmDialog, errorText, loading, toast } from '../ui.ts';
 import { timeEl } from '../when.ts';
 import type { QueueEntry, QueueList, QueueView } from '../../types.ts';
@@ -43,8 +44,8 @@ function moved(v: QueueView, from: number, to: number): string[] {
 
 // Why nothing can post from this queue now, or null.
 function stopReason(v: QueueView): string | null {
-  if (!v.adapter) return t(v.platform === 'instagram' ? 'queue.noToken' : 'queue.notBuilt');
-  return v.blocked ? t('ig.tokenInvalid') : null;
+  if (!v.adapter) return t(v.platform === 'instagram' ? 'queue.noToken' : 'queue.noYoutube');
+  return v.blocked ? translateMessage(lang(), v.blocked) : null;
 }
 
 function slotLine(v: QueueView): HTMLElement {

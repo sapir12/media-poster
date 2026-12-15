@@ -5,7 +5,7 @@ import { change, slotHistory, useSlot } from '../store/posts.ts';
 import { PLATFORMS, type Platform, type PostRow } from '../store/store.ts';
 import { log, STALE_MS, type Deps, type Queue } from './deps.ts';
 import { acquireLock } from './lock.ts';
-import { currentDue, fail, failOrHold, jobFor, keyOf, post, processing, record } from './post.ts';
+import { currentDue, fail, failOrHold, jobFor, keyOf, post, processing, record, sendPublish } from './post.ts';
 import { accountOf, listProfileInfos, ruleOf, type ProfileInfo } from './profiles.ts';
 import { inFlight, isPickable, ordered } from './queue.ts';
 import { groupFolders, renameGroups } from './rename.ts';
@@ -31,6 +31,12 @@ async function checkPublished(d: Deps, q: Queue, row: PostRow): Promise<boolean>
     const r = await q.adapter.recover(job);
     if (r.kind === 'published') {
       record(d, q, key, 'processing', r, currentDue(d, q));
+      return false;
+    }
+    if (r.kind === 'resume' && r.noPostYet) {
+      // YouTube: the session holds no video yet (308); sending the rest makes at most one (§9.1).
+      log(d, key, 'info', 'upload continues in the same session');
+      await sendPublish(d, q, key, { ...job, publishSentAt: row.publish_sent_at }, currentDue(d, q));
       return false;
     }
     fail(d, key, 'processing', row.attempts, 'publish was sent but the post is not live; it is not sent again', null);
@@ -119,7 +125,7 @@ async function runQueue(d: Deps, q: Queue): Promise<void> {
     if (e instanceof Abort) throw e;
     return log(d, qkey, 'error', `limit check failed: ${text(e)}`);
   }
-  if (left <= 0) return log(d, qkey, 'warn', `limit reached; slot ${when} waits`);
+  if (left <= 0) return log(d, qkey, 'warn', q.adapter.limitText?.() ?? `limit reached; slot ${when} waits`);
   const present = new Set(groupFolders(q.dir).map((g) => g.name.id));
   const row = ordered(d.store, q.profile, q.platform).find((r) => isPickable(r) && present.has(r.group_id));
   if (!row) {
@@ -135,15 +141,17 @@ function renames(d: Deps, p: ProfileInfo): void {
   }
 }
 
-function queueOf(d: Deps, p: ProfileInfo, platform: Platform, notBuilt: Set<Platform>): Queue | null {
+export const noAdapterText = (platform: Platform): string =>
+  (platform === 'instagram' ? 'no token saved' : 'no YouTube account connected');
+
+// quiet: no line when the adapter is missing (Post now gives its own reason).
+function queueOf(d: Deps, p: ProfileInfo, platform: Platform, quiet = false): Queue | null {
   if (!p.profile) return null;
   const account = accountOf(p.profile, platform);
   if (!account) return null;
   const adapter = d.adapters(platform, p.id);
   if (!adapter) {
-    if (platform === 'instagram') d.print(`${p.id}  instagram: no token saved; paste one in Accounts; queue skipped`);
-    else if (!notBuilt.has(platform)) d.print(`${platform}: adapter not built yet; its queues are skipped`);
-    notBuilt.add(platform);
+    if (!quiet) d.print(`${p.id}  ${platform}: ${noAdapterText(platform)}; see Accounts; queue skipped`);
     return null;
   }
   return { profile: p.id, dir: p.dir, platform, account, rule: ruleOf(p.profile, platform), adapter };
@@ -155,7 +163,6 @@ async function runAll(d: Deps): Promise<RunResult> {
     d.print(`media folder not found: ${media}`);
     return { status: 'done' };
   }
-  const notBuilt = new Set<Platform>();
   for (const p of listProfileInfos(media)) {
     if (!p.profile) {
       d.print(`${p.id}  ${p.error}`);
@@ -164,7 +171,7 @@ async function runAll(d: Deps): Promise<RunResult> {
     renames(d, p);
     for (const platform of PLATFORMS) {
       try {
-        const q = queueOf(d, p, platform, notBuilt);
+        const q = queueOf(d, p, platform);
         if (q) await runQueue(d, q);
       } catch (e) {
         if (e instanceof Abort) throw e;
@@ -184,8 +191,8 @@ async function postNow(d: Deps, t: Target): Promise<RunResult> {
   const p = listProfileInfos(d.settings.paths.media).find((x) => x.id === t.profile);
   if (!p?.profile) return refuse('profile not found');
   if (!accountOf(p.profile, t.platform)) return refuse('not connected');
-  const q = queueOf(d, p, t.platform, new Set());
-  if (!q) return refuse(t.platform === 'instagram' ? 'no token saved' : 'adapter not built yet');
+  const q = queueOf(d, p, t.platform, true);
+  if (!q) return refuse(noAdapterText(t.platform));
   const blocked = q.adapter.blocked?.();
   if (blocked) return refuse(blocked);
   const row = d.store.getPost(t);
@@ -200,7 +207,7 @@ async function postNow(d: Deps, t: Target): Promise<RunResult> {
     if (e instanceof Abort) throw e;
     return refuse(`limit check failed: ${text(e)}`);
   }
-  if (left <= 0) return refuse('limit reached');
+  if (left <= 0) return refuse(q.adapter.limitText?.() ?? 'limit reached');
   log(d, t, 'info', 'post now');
   await post(d, q, row, null);
   return { status: 'done' };

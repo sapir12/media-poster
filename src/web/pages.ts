@@ -1,3 +1,4 @@
+import { translateMessage } from './client/messages.ts';
 import { isRtl, translate, type Key, type Lang } from './client/strings.ts';
 
 const esc = (s: string): string =>
@@ -62,4 +63,20 @@ export function appPage(lang: Lang): string {
 <main id="main" class="main" tabindex="-1"><p>${t('common.loading')}</p></main>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>`;
   return shell(lang, translate(lang, 'app.title'), '<script type="module" src="/app/app.ts"></script>', body);
+}
+
+// After Google sign-in. No script (CSP): a meta refresh and a link go to Accounts. That navigation starts
+// on this origin, so the browser sends the SameSite=Strict login cookie again.
+export function oauthPage(lang: Lang, ok: boolean, message: string): string {
+  const t = (k: Key) => esc(translate(lang, k));
+  const text = esc(translateMessage(lang, message));
+  const body = `<main class="auth">
+<h1>${t('app.title')}</h1>
+<section class="card">
+<h2>${t(ok ? 'oauth.done' : 'oauth.failed')}</h2>
+<p class="${ok ? '' : 'field-error'}" role="${ok ? 'status' : 'alert'}" dir="auto">${text}</p>
+<p><a class="btn btn-primary" href="/#/accounts">${t('oauth.back')}</a></p>
+</section>
+</main>`;
+  return shell(lang, translate(lang, ok ? 'oauth.done' : 'oauth.failed'), ok ? '<meta http-equiv="refresh" content="3;url=/#/accounts">' : '', body);
 }

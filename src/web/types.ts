@@ -3,6 +3,9 @@ import type { Profile } from '../config/profile.ts';
 import type { Language } from '../config/settings.ts';
 import type { Level, Platform, State } from '../store/store.ts';
 import type { QueueView as QueueViewT } from '../publish/view.ts';
+import type { QuotaUse } from '../platforms/ytQuota.ts';
+
+export type { QuotaUse };
 
 export type { Profile, Language, Level, Platform, State };
 
@@ -123,4 +126,36 @@ export interface IgAccountView {
 export interface IgTestResult {
   used: number;
   total: number;
+}
+
+// Accounts page: a profile's YouTube connection. Never the refresh token.
+export interface YtAccountView {
+  profile: string;
+  connected: boolean;
+  channelId: string;
+  channelTitle: string;
+  // Set when Google refused the sign-in; the YouTube queue is skipped until Connect or a good Test connection.
+  invalidSince: string | null;
+  savedAt: string | null;
+}
+
+export interface YtOverview {
+  // The client ID is not secret; the client secret never leaves the server.
+  client: { set: boolean; clientId: string };
+  quota: QuotaUse;
+  // Uploads (videos.insert bucket) one test upload uses.
+  testUploadCost: number;
+  profiles: YtAccountView[];
+}
+
+export interface YtTestResult {
+  channelId: string;
+  channelTitle: string;
+  quota: QuotaUse;
+}
+
+export interface YtUploadResult {
+  videoId: string;
+  url: string;
+  quota: QuotaUse;
 }

@@ -19,6 +19,10 @@ export interface WebContext {
   publishing: Promise<unknown> | null;
   // Graph API base URL; undefined = graph.instagram.com (tests: a local fake).
   graphBase?: string;
+  // Google base URL; undefined = the real Google hosts (tests: a local fake).
+  googleBase?: string;
+  // Makes the Test upload clip (tests: no ffmpeg).
+  makeTestClip?: (file: string) => Promise<void>;
   // Reads settings.yaml on each call, so saved settings apply at once.
   load(): LoadedSettings;
   media(): string;

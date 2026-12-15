@@ -15,13 +15,43 @@ export interface IgSecret {
   invalid_since?: string | null;
 }
 
+// YouTube connection of one profile (DESIGN §14.2). The access token (1 h) is never stored.
+export interface YtSecret {
+  refresh_token: string;
+  channel_id: string;
+  channel_title: string;
+  // The channel's uploads playlist (recovery looks a video up there, §9.1).
+  uploads_playlist: string;
+  saved_at: string;
+  // Set when Google refused the sign-in (invalid_grant, 401); the YouTube queue is skipped until cleared.
+  invalid_since?: string | null;
+}
+
+// The Google OAuth client (type Desktop app) of this install. One for all profiles.
+export interface GoogleClient {
+  client_id: string;
+  client_secret: string;
+  saved_at: string;
+}
+
 export interface ProfileSecrets {
   instagram?: IgSecret;
+  youtube?: YtSecret;
 }
 
 export interface SecretsFile {
   version: 1;
+  google?: GoogleClient;
   profiles: Record<string, ProfileSecrets>;
+}
+
+// Every secret value in the file goes to the redact list.
+function remember(s: SecretsFile): void {
+  if (s.google?.client_secret) addSecret(s.google.client_secret);
+  for (const p of Object.values(s.profiles)) {
+    if (p.instagram?.token) addSecret(p.instagram.token);
+    if (p.youtube?.refresh_token) addSecret(p.youtube.refresh_token);
+  }
 }
 
 // Gives the file to the current Windows user only. Throws on failure.
@@ -53,14 +83,16 @@ export function readSecrets(dataDir: string): SecretsFile {
   if (!existsSync(file)) return { version: 1, profiles: {} };
   const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<SecretsFile>;
   const profiles = parsed.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {};
-  for (const p of Object.values(profiles)) if (p.instagram?.token) addSecret(p.instagram.token);
-  return { version: 1, profiles };
+  const out: SecretsFile = { version: 1, profiles };
+  if (parsed.google && typeof parsed.google === 'object') out.google = parsed.google;
+  remember(out);
+  return out;
 }
 
 // Temp file (mode 0600 where the OS supports it) + rename; then on Windows the ACL is set to the current user only.
 export function writeSecrets(dataDir: string, s: SecretsFile, warn: Warn = consoleWarn): void {
   mkdirSync(dataDir, { recursive: true });
-  for (const p of Object.values(s.profiles)) if (p.instagram?.token) addSecret(p.instagram.token);
+  remember(s);
   const file = secretsPath(dataDir);
   const tmp = `${file}.${process.pid}.tmp`;
   const fd = openSync(tmp, 'w', 0o600);
@@ -101,4 +133,37 @@ export function setIgInvalid(dataDir: string, profile: string, at: Date | null, 
   if (!s || Boolean(s.invalid_since) === Boolean(at)) return false;
   setIgSecret(dataDir, profile, { ...s, invalid_since: at ? at.toISOString() : null }, warn);
   return true;
+}
+
+export function ytSecret(dataDir: string, profile: string): YtSecret | null {
+  return readSecrets(dataDir).profiles[profile]?.youtube ?? null;
+}
+
+export function setYtSecret(dataDir: string, profile: string, secret: YtSecret | null, warn?: Warn): void {
+  const s = readSecrets(dataDir);
+  const entry = { ...s.profiles[profile] };
+  if (secret) entry.youtube = secret;
+  else delete entry.youtube;
+  if (Object.keys(entry).length === 0) delete s.profiles[profile];
+  else s.profiles[profile] = entry;
+  writeSecrets(dataDir, s, warn);
+}
+
+// Marks or clears the YouTube sign-in as invalid; true when something changed.
+export function setYtInvalid(dataDir: string, profile: string, at: Date | null, warn?: Warn): boolean {
+  const s = ytSecret(dataDir, profile);
+  if (!s || Boolean(s.invalid_since) === Boolean(at)) return false;
+  setYtSecret(dataDir, profile, { ...s, invalid_since: at ? at.toISOString() : null }, warn);
+  return true;
+}
+
+export function googleClient(dataDir: string): GoogleClient | null {
+  return readSecrets(dataDir).google ?? null;
+}
+
+export function setGoogleClient(dataDir: string, client: GoogleClient | null, warn?: Warn): void {
+  const s = readSecrets(dataDir);
+  if (client) s.google = client;
+  else delete s.google;
+  writeSecrets(dataDir, s, warn);
 }

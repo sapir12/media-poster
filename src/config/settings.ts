@@ -16,6 +16,8 @@ export interface Settings {
   fit_crop_max: number;
   retries: number;
   dev: { fake_platforms: boolean };
+  // One Google project for all profiles (DESIGN §14.2). Counted per Pacific-time day.
+  youtube: { quota_per_day: number; uploads_per_day: number };
   encode: {
     video: {
       codec: string; profile: string; pix_fmt: string; crf: number;
@@ -40,6 +42,7 @@ export function parseSettings(text: string, home: string): Settings {
   const i = obj(encode.image, 'encode.image');
   const tunnel = obj(root.tunnel, 'tunnel');
   const dev = obj(root.dev, 'dev');
+  const yt = obj(root.youtube, 'youtube');
   return {
     paths: {
       data: resolve(home, str(paths, 'data', 'paths', './data')),
@@ -56,6 +59,10 @@ export function parseSettings(text: string, home: string): Settings {
     fit_crop_max: num(root, 'fit_crop_max', '', 0.2, 0, 1),
     retries: int(root, 'retries', '', 3, 1, 100),
     dev: { fake_platforms: bool(dev, 'fake_platforms', 'dev', false) },
+    youtube: {
+      quota_per_day: int(yt, 'quota_per_day', 'youtube', 10_000, 0),
+      uploads_per_day: int(yt, 'uploads_per_day', 'youtube', 100, 0),
+    },
     encode: {
       video: {
         codec: str(v, 'codec', 'encode.video', 'libx264'),

@@ -9,13 +9,14 @@ import { registerApi } from './api.ts';
 import { PASSWORD_MIN } from './auth.ts';
 import { createContext, type WebContext } from './context.ts';
 import { HttpError, readBody, redirect, SECURITY, sendError, sendHtml, sendJson } from './http.ts';
-import { appPage, loginPage, setupPage } from './pages.ts';
+import { appPage, loginPage, oauthPage, setupPage } from './pages.ts';
 import { Router } from './router.ts';
 import { serveClient } from './static.ts';
 import { translate, type Key, type Lang } from './client/strings.ts';
 import { cleanStaging } from './staging.ts';
 import { registerQueue } from './queueApi.ts';
 import { registerWizard } from './wizardApi.ts';
+import { CALLBACK_PATH, registerYoutube } from './youtubeApi.ts';
 
 export interface WebServer {
   server: Server;
@@ -34,13 +35,26 @@ function text(res: ServerResponse, status: number, body: string): void {
   res.end(body);
 }
 
-export function createWebServer(opts: { home: string; probe?: Probe; publish?: Partial<Deps>; graphBase?: string }): WebServer {
+export interface WebOptions {
+  home: string;
+  probe?: Probe;
+  publish?: Partial<Deps>;
+  graphBase?: string;
+  // Tests only: a local fake for Google OAuth and the YouTube API.
+  googleBase?: string;
+  makeTestClip?: (file: string) => Promise<void>;
+}
+
+export function createWebServer(opts: WebOptions): WebServer {
   const ctx = createContext(opts.home, opts.probe, opts.publish, opts.graphBase);
+  ctx.googleBase = opts.googleBase;
+  ctx.makeTestClip = opts.makeTestClip;
   const router = new Router();
   registerApi(router, ctx);
   registerWizard(router, ctx);
   registerQueue(router, ctx);
   registerAccounts(router, ctx);
+  const youtube = registerYoutube(router, ctx);
   cleanStaging(ctx.uploads(), ctx.now().getTime());
   const server = createServer((req, res) => {
     handle(req, res).catch((e: unknown) => fail(res, e));
@@ -142,6 +156,11 @@ export function createWebServer(opts: { home: string; probe?: Probe; publish?: P
     const lang = ctx.load().settings.language;
 
     if (await handleAuthPages(req, res, path, lang)) return;
+    // Reached from accounts.google.com without the SameSite=Strict cookie; the single-use state proves the Connect click.
+    if (method === 'GET' && path === CALLBACK_PATH) {
+      const r = await youtube.callback(url);
+      return sendHtml(res, r.status, oauthPage(lang, r.ok, r.message));
+    }
     if (method === 'GET' && OPEN_FILES.has(path) && serveClient(path, res)) return;
 
     if (!ctx.auth.ok(req.headers.cookie)) {

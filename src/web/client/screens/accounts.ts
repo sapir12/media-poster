@@ -2,8 +2,9 @@ import { ApiError, call, get } from '../api.ts';
 import { ltr, ltrText } from '../bidi.ts';
 import { clear, h } from '../dom.ts';
 import { t, tf } from '../i18n.ts';
-import { button, confirmDialog, errorBox, errorText, field, FormErrors, loading, textInput, toast } from '../ui.ts';
-import type { IgAccountView, IgTestResult, ProfileEntry, Profile } from '../../types.ts';
+import { button, confirmDialog, errorBox, errorText, field, FormErrors, loading, toast } from '../ui.ts';
+import type { IgAccountView, IgTestResult, ProfileEntry, YtAccountView, YtOverview } from '../../types.ts';
+import { googleCard, QuotaView, youtubeBlock } from './youtube.ts';
 
 const DAY_MS = 86_400_000;
 const pad = (n: number): string => String(n).padStart(2, '0');
@@ -93,42 +94,30 @@ function igBlock(id: string, view: IgAccountView): HTMLElement {
   return wrap;
 }
 
-function youtubeBlock(id: string, p: Profile): HTMLElement {
-  const box = errorBox();
-  const errors = new FormErrors(box);
-  const yt = textInput(p.youtube.channel);
-  const save = button(t('common.save'), () => {
-    errors.clear();
-    call<ProfileEntry>('PUT', `/api/profiles/${encodeURIComponent(id)}/accounts`, { youtube: { channel: yt.value.trim() } })
-      .then(() => toast(t('common.saved')))
-      .catch((e: unknown) => errors.show(e));
-  }, 'btn btn-primary');
-  return h('div', null,
-    errors.add('youtube.channel', field(t('accounts.ytChannel'), yt)).wrap,
-    row(t('accounts.token'), h('span', { class: 'chip chip-off' }, t('accounts.notConnected'))),
-    box, save);
-}
-
-function accountCard(id: string, p: Profile, ig: IgAccountView): HTMLElement {
+function accountCard(id: string, ig: IgAccountView, yt: YtAccountView, overview: YtOverview, quota: QuotaView): HTMLElement {
   return h('section', { class: 'card' },
     h('h2', null, h('bdi', null, id)),
     h('h3', null, t('platform.instagram')), igBlock(id, ig),
-    h('h3', null, t('platform.youtube')), youtubeBlock(id, p));
+    h('h3', null, t('platform.youtube')), youtubeBlock(id, yt, overview, quota));
 }
 
 export async function accountsScreen(main: HTMLElement): Promise<void> {
   loading(main);
-  const [profiles, igs] = await Promise.all([
-    get<ProfileEntry[]>('/api/profiles'), get<IgAccountView[]>('/api/accounts/instagram'),
+  const [profiles, igs, yt] = await Promise.all([
+    get<ProfileEntry[]>('/api/profiles'), get<IgAccountView[]>('/api/accounts/instagram'), get<YtOverview>('/api/youtube'),
   ]);
   clear(main);
   main.append(h('h1', null, t('nav.accounts')), h('p', { class: 'hint' }, t('accounts.hint')));
+  const quota = new QuotaView(yt.quota);
+  main.append(googleCard(yt, quota, () => { void accountsScreen(main); }));
   if (profiles.length === 0) main.append(h('p', { class: 'card' }, t('library.noProfiles')));
   for (const p of profiles) {
     const ig = igs.find((x) => x.profile === p.id)
       ?? { profile: p.id, connected: false, username: '', userId: '', tokenTail: '', invalidSince: null, savedAt: null, expiresAt: null };
+    const ytView = yt.profiles.find((x) => x.profile === p.id)
+      ?? { profile: p.id, connected: false, channelId: '', channelTitle: '', invalidSince: null, savedAt: null };
     main.append(p.profile
-      ? accountCard(p.id, p.profile, ig)
+      ? accountCard(p.id, ig, ytView, yt, quota)
       : h('section', { class: 'card' }, h('h2', null, h('bdi', null, p.id)), h('p', { class: 'form-error', dir: 'auto' }, p.error ?? '')));
   }
 }

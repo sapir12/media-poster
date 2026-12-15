@@ -11,8 +11,12 @@ export function redact(text: string): string {
   let out = text;
   for (const s of known) out = out.split(s).join(MASK);
   return out
-    .replace(/(access_token=)[A-Za-z0-9._|%-]+/gi, `$1${MASK}`)
-    .replace(/(Bearer\s+)[A-Za-z0-9._|%-]+/gi, `$1${MASK}`);
+    .replace(/((?:access_token|refresh_token|client_secret|code_verifier|code)=)[A-Za-z0-9._|%\/-]+/gi, `$1${MASK}`)
+    .replace(/("(?:access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]*/gi, `$1${MASK}`)
+    .replace(/(Bearer\s+)[A-Za-z0-9._|%\/-]+/gi, `$1${MASK}`)
+    // Google access tokens (ya29.…) and refresh tokens (1//…).
+    .replace(/\bya29\.[A-Za-z0-9._-]+/g, MASK)
+    .replace(/(^|[^\w/])1\/\/[A-Za-z0-9._-]{10,}/g, `$1${MASK}`);
 }
 
 export const tokenTail = (token: string): string => `…${token.slice(-4)}`;

@@ -3,7 +3,7 @@
 Posts media from folders to Instagram and YouTube on a schedule. Windows. No LLM at runtime.
 The web UI is the only place you work: upload files, pick options in a wizard, watch the queue.
 
-Status: in development. Step 4 of 8 is done (store, `plan`, web UI, `publish` job with the Queue page, Instagram: paste token, `/pub` + Cloudflare quick tunnel, adapter, `refresh-tokens`). Tested against a local fake Graph API only. See [DESIGN.md](DESIGN.md) §17.
+Status: in development. Step 5 of 8 is done (store, `plan`, web UI, `publish` job with the Queue page, Instagram: paste token, `/pub` + Cloudflare quick tunnel, adapter, `refresh-tokens`; YouTube: Google client, Connect (OAuth, loopback), resumable upload adapter, quota per Pacific day, test upload). Tested against a local fake Graph API and a local fake Google only. See [DESIGN.md](DESIGN.md) §17.
 
 ## Install (when the first release is out)
 
@@ -37,7 +37,7 @@ npm run publish -- --dry-run
 npm run refresh-tokens
 ```
 
-Instagram posts need a token pasted in **Accounts** (DESIGN.md §14.1) and `cloudflared` on `PATH` (`winget install Cloudflare.cloudflared`). YouTube is not built yet. `dev: { fake_platforms: true }` in `settings.yaml` posts to the fake platform instead.
+Instagram posts need a token pasted in **Accounts** (DESIGN.md §14.1) and `cloudflared` on `PATH` (`winget install Cloudflare.cloudflared`). YouTube posts need a Google OAuth client (type Desktop app) saved in **Accounts**, then **Connect** per profile (DESIGN.md §14.2). `dev: { fake_platforms: true }` in `settings.yaml` posts to the fake platform instead.
 
 ## How it works
 

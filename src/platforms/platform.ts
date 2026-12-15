@@ -28,9 +28,18 @@ export interface Job {
 
 export type PollResult = 'processing' | 'ready' | { error: string };
 
+// A post that is live. warning: something after the post failed (e.g. the YouTube thumbnail); logged, not an error.
+export interface Published {
+  remoteId: string;
+  url: string;
+  warning?: string | null;
+}
+
 export type RecoverResult =
-  | { kind: 'published'; remoteId: string; url: string }
-  | { kind: 'resume' }
+  | ({ kind: 'published' } & Published)
+  // noPostYet: the platform states that no post exists yet and that finishing this container makes at most one
+  // (YouTube: the session answers 308). Then an unfinished publish may go on even after publish_sent_at (§9.1).
+  | { kind: 'resume'; noPostYet?: boolean }
   | { kind: 'restart'; reason: string };
 
 // One platform API (DESIGN §15). The run calls: start → poll … → publish; recover after a crash.
@@ -38,14 +47,16 @@ export interface PlatformAdapter {
   // Calls saveContainer as soon as the platform gives an ID (YouTube: before sending bytes).
   start(job: Job, saveContainer: (containerId: string) => void): Promise<string>;
   poll(job: Job): Promise<PollResult>;
-  // Called at most once per container.
-  publish(job: Job): Promise<{ remoteId: string; url: string }>;
+  // Called at most once per container; again only after recover() answered resume with noPostYet.
+  publish(job: Job): Promise<Published>;
   // published: the post is live · resume: the container is usable · restart: it is gone.
   recover(job: Job): Promise<RecoverResult>;
   // Posts the account may still make now.
   quotaLeft(account: string): Promise<number>;
   // A reason the account cannot post now (e.g. token marked invalid); the run skips the queue.
   blocked?(): string | null;
+  // The text logged when quotaLeft() is 0; default "limit reached".
+  limitText?(): string;
 }
 
 // auth: token invalid or missing a permission · rate: rate or publishing limit.

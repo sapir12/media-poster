@@ -66,6 +66,9 @@ paths:
 retries: 3            # publish tries per group per platform before `failed`
 dev:
   fake_platforms: false   # true: publish uses the fake platform (state in data/fake-platform.json)
+youtube:                  # one Google project for all profiles (§14.2)
+  quota_per_day: 10000    # units for all calls except videos.insert
+  uploads_per_day: 100    # videos.insert calls (own bucket since June 2026)
 ```
 
 ### 3.1 Group folder name
@@ -259,6 +262,11 @@ CREATE TABLE slot_used (
 CREATE TABLE event (
   at TEXT, profile TEXT, group_id TEXT, platform TEXT, level TEXT, message TEXT
 );
+
+CREATE TABLE yt_quota (          -- YouTube quota used per Pacific-time day, whole project (§9 step 3)
+  day TEXT, bucket TEXT, used INTEGER,   -- bucket: uploads | units
+  PRIMARY KEY (day, bucket)
+);
 ```
 
 States:
@@ -318,7 +326,7 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
 2. **Slot**: compute the next slot. Not due, or already in `slot_used` → stop.
 3. **Limits**:
    - Instagram: `GET /{ig-user-id}/content_publishing_limit`. Limit reached → stop; log.
-   - YouTube: uploads today × 1,600 units. Next upload would pass the project quota → stop; log. Quota resets at midnight Pacific Time.
+   - YouTube: counted locally in `yt_quota`, per Pacific-time day, for all profiles (one Google project). Two buckets (Google's quota table, Dec 2026): `uploads` (videos.insert, 1 per upload, `youtube.uploads_per_day`, default 100) and `units` (everything else: thumbnails.set 50, channels.list and playlistItems.list 1; `youtube.quota_per_day`, default 10,000). An upload needs 1 upload + its thumbnail (50) + 2 spare units. Not enough → stop; log "YouTube daily quota reached; resets at midnight Pacific Time (<local time>)". **Post now** is refused with the same text. A `quotaExceeded` answer from Google counts that bucket as full until the reset (`rate` hold).
 4. **Pick**: first group in queue order with state = `pending` AND `paused` = 0 whose folder exists. None → mark slot used as `empty`; stop.
 5. **converting**: run ffmpeg for each item where `upload` ≠ `src` (§10).
 6. **uploading**:
@@ -326,15 +334,19 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
    - Instagram carousel: one child container per item (`is_carousel_item=true`; video: `media_type=VIDEO`) → wait until every child is `FINISHED` (poll every 10 s, max 5 min) → parent container (`media_type=CAROUSEL`, `children=…`, `caption`). While only children exist, `container_id` = `children:<id>,<id>…` (saved after each child); recovery then restarts, so a child is never published alone.
    - Instagram image: `image_url` + `caption`. Reel: `media_type=REELS`, `video_url`, `caption`, `share_to_feed`, `thumb_offset` (ms).
    - Instagram story: `media_type=STORIES` + `image_url` or `video_url`; no caption.
-   - YouTube: `videos.insert` resumable upload. Save the session URI in `container_id` before sending bytes.
+   - YouTube: `videos.insert` resumable upload (`uploadType=resumable`, `part=snippet,status`; snippet title, description, tags, categoryId; status privacyStatus, selfDeclaredMadeForKids). Save the session URI in `container_id` before sending bytes. Then send every byte **except the final chunk**: chunks of 8 MiB (a multiple of 256 KiB; the final chunk is the last 1 byte … 8 MiB), read from the file one chunk at a time; `container_id` is saved again after each chunk, so `updated_at` moves. Network error or 5xx on a chunk: ask the offset (`PUT` with `Content-Range: bytes */<size>`), wait 2, 4, 8, 16 s, go on (max 5 tries per call).
 7. **processing**: poll every 30 s, at most 10 min per run; then the row stays `processing` and the next run goes on. `publish_sent_at` is written before the publish call.
    - Instagram: poll the container `status_code` every 30 s until `FINISHED` → `POST /{ig-user-id}/media_publish` with `creation_id` → read `permalink`. `ERROR` or `EXPIRED` → error.
-   - YouTube: `thumbnails.set` if a thumbnail is set. URL = `https://youtu.be/<id>`.
+   - YouTube: `poll` = make sure the server holds every byte except the final chunk (after a crash: resume from the server offset) → `ready`. `publish_sent_at` is written. `publish` = ask the offset, send the final chunk (the only call that can create the video), read the video ID from the 200/201 answer → `thumbnails.set` if a thumbnail is set. URL = `https://youtu.be/<id>`.
+   - YouTube thumbnail failure (e.g. 403 `forbidden`: channel not verified for custom thumbnails, quota short) never fails or retries the post: `published` is recorded, then a `warn` event "YouTube thumbnail not set: …".
    - Remove the one-time public URLs.
 8. **published**: save `remote_id`, `url`, `published_at`; mark slot used; rename the folder (§3.2).
 9. **Error**: `attempts + 1`; < `retries` → `pending`; = `retries` → `failed`. `container_id` and `publish_sent_at` are cleared, so a retry starts a new container. The slot stays open; after `failed` it passes to the next group on the next run.
    - **Not counted** (`Hold` in `platforms/platform.ts`): token/permission errors (`auth`) and rate or publishing limits (`rate`). The row goes back to `pending` with the error text, `attempts` unchanged, container cleared; the slot stays open. So an expired token never walks the queue into `failed`.
    - `auth` also marks the profile's Instagram token invalid (`invalid_since` in `secrets.json`). While marked, `publish` skips that queue before recovery: one `warn` event per run ("Instagram token invalid — paste a new token in Accounts; queue skipped"), no state change, no Graph call; **Post now** is refused. Queue and Accounts pages show that line in red. Saving a new token, a successful **Test connection** or a successful refresh clears the mark.
+   - YouTube `auth`: `invalid_grant` from the token endpoint, 401 after one fresh access token, 403 `insufficientPermissions`/`youtubeSignupRequired`. Marks the YouTube connection (`invalid_since`); same skip rule, text "YouTube sign-in expired — Connect again in Accounts". **Connect** again or a good **Test connection** clears it. `invalid_client` is an `auth` hold too, without the mark ("check them in Accounts").
+   - YouTube `rate`: 403 `quotaExceeded`, `rateLimitExceeded`, `userRateLimitExceeded`, 429, 400 `uploadLimitExceeded` (channel daily limit).
+   - YouTube 5xx and network errors on single calls: counted (attempts + 1). Inside an upload they are retried from the server offset first (step 6).
 10. **Publish call throws** (answer lost): the row stays `processing` with `publish_sent_at`; the next run asks the platform (§9.1).
 
 Every state change and slot decision is a row in `event` (English text; the UI translates it, `client/messages.ts`).
@@ -346,8 +358,12 @@ Every state change and slot decision is a row in `event` (English text; the UI t
   `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media?fields=id,caption,timestamp,permalink` (stories: `/{ig-user-id}/stories`, which `/media` does not list; latest 25, same caption, timestamp ≥ `publish_sent_at` − 2 min, oldest match) → `published`; not found → the row stays, the next run asks again · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
   `media_publish` is never called twice for one container. The adapter reads the container status right before `media_publish`; `PUBLISHED` → look up the post instead. Network errors: one retry after 2 s for GET calls only; a POST (`media`, `media_publish`) is never repeated inside the adapter.
 - Instagram errors: code 190 → "Instagram token invalid or expired — paste a new token in Accounts"; codes 10 and 200–299 → "Instagram permission missing (…) — paste a new token in Accounts" (both `auth`, not counted). Codes 4, 9 (incl. 2207042 publishing limit), 17, 32, 613, 80002 → "Instagram rate limit (…)" (`rate`, not counted). `is_transient` or codes 1, 2, −1, −2 → "Instagram temporary error (…)" and all other errors: attempts + 1 (§9 step 9).
-- YouTube: recovery sends `PUT <session URI>` with `Content-Range: bytes */<size>`:
-  `200`/`201` → upload complete, video ID in body → `published` · `308` → resume from the returned offset · `404` → session gone → check the channel's uploads playlist (`playlistItems.list`, 1 unit) for a video with this title since the upload started → found: `published`; not found: start again.
+- YouTube: one upload session makes at most one video, and only the final chunk can complete it. So a second video can only come from a second session; a new session is made only after a `restart` (or a counted error, which clears `container_id`). Recovery sends `PUT <session URI>` with `Content-Range: bytes */<size>`:
+  - `200`/`201` → the upload is complete (Google: a finished session answers the status query like the original completion answer); video ID in the body → `published` (thumbnail set now if it was not).
+  - `308` → the upload is not complete; `Range: bytes=0-N` = bytes held. No video exists for this session. Without `publish_sent_at` → `resume` (§9 step 1: `processing`, poll sends the rest). **With** `publish_sent_at` → `resume` with `noPostYet`: the run calls `publish` again, which sends the missing bytes to the same session. This is the one case where publish runs twice for one container. It is safe because the second call continues the same session instead of making a new one: if the final bytes did arrive, the status query answers 200/201 and nothing is sent; if not, the session still has no video and finishing it makes exactly one.
+  - `404`/`410` → session gone (sessions expire). Without `publish_sent_at` the final chunk was never sent → `restart` with no lookup. With it → look up the channel's uploads playlist (`playlistItems.list`, 1 unit, latest 50): same title, added ≥ `publish_sent_at` − 2 min, oldest match → `published`. Not found and `publish_sent_at` < 15 min ago → the row stays, the next run asks again (the playlist can lag). Older → `restart` (attempts + 1, new session).
+  - `publish` itself asks the offset before sending the final chunk, so a session that already finished is read, never sent again.
+  - Mapping: `start` = create session + all bytes but the final chunk · `poll` = finish those bytes · `publish` = final chunk + thumbnail · `recover` = status query (above) · `quotaLeft` = uploads left today from `yt_quota`.
 
 ### 9.2 One-time public URLs
 
@@ -440,7 +456,7 @@ Second guard: `data/publish.lock` (PID + start time), created with exclusive cre
 
 UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for one group, ignoring the slot, inside the `serve` process with the same lock. Limits and state rules still apply (only `pending`, not paused, no other group of that queue in flight). Refused (409) while a run holds the lock.
 
-Instagram uses the real adapter when the profile has a token in `data/secrets.json`; else its queue is skipped ("no token saved"). Until the YouTube adapter exists (step 5), `publish` skips YouTube queues ("adapter not built yet"). `dev.fake_platforms: true` forces the fake for both.
+Instagram uses the real adapter when the profile has a token in `data/secrets.json`; else its queue is skipped ("no token saved"). YouTube uses the real adapter when the profile is connected (refresh token in `secrets.json`) and the Google client is saved; else its queue is skipped ("no YouTube account connected"). YouTube posts as soon as a profile is connected; there is no audit switch. `dev.fake_platforms: true` forces the fake for both.
 
 ## 12. UI
 
@@ -460,6 +476,27 @@ Instagram uses the real adapter when the profile has a token in `data/secrets.js
 
 - A platform in `converting` or later is read-only for that group.
 - **Test connection**: Instagram `content_publishing_limit`; YouTube `channels.list` (`mine=true`, 1 unit).
+- Accounts, YouTube part (Setup will reuse the same API in step 6): a **Google client** card (client ID + client secret, Remove), quota used today (uploads and units, reset time; updated after Test connection and Test upload, and on return from Connect); per profile: channel title + ID, red line when the sign-in is marked invalid, **Connect** (**Connect again**), **Test connection**, **Disconnect**, **Test upload (private)** — a connection test, end to end (confirm shows the cost: 1 of the N uploads today; then the video link).
+
+Accounts API, YouTube:
+
+| Method + path | Does |
+|---|---|
+| `GET /api/youtube` | `{ client: { set, clientId }, quota, testUploadCost, profiles: [{ profile, connected, channelId, channelTitle, invalidSince, savedAt }] }` |
+| `PUT /api/youtube/client` | `{ client_id, client_secret }` → `secrets.json` `google` |
+| `DELETE /api/youtube/client` | remove the client |
+| `POST /api/profiles/<id>/youtube/connect` | new state + PKCE → `{ url }` (Google consent); the page opens it in the same tab |
+| `GET /oauth/google/callback` | Google's redirect; see below |
+| `POST /api/profiles/<id>/youtube/test` | `channels.list` → `{ channelId, channelTitle, quota }`; clears the invalid mark |
+| `DELETE /api/profiles/<id>/youtube` | remove the refresh token; `youtube.channel` stays in `profile.yaml` |
+| `POST /api/profiles/<id>/youtube/test-upload` | ffmpeg makes a 3 s 1080×1920 clip in `data/test-upload/`, uploads it **private**, deletes it → `{ videoId, url, quota }` |
+
+Connect and the login cookie:
+
+- Redirect URI = `http://<Host of the Connect request>/oauth/google/callback` (`127.0.0.1:<port>` or `localhost:<port>`, both on the Host allow-list). Same host as the page, so the login cookie applies after the return.
+- The session cookie is `SameSite=Strict`, so it is **not** sent when Google sends the browser back (a cross-site navigation). The callback is the one non-login route outside `/login` and `/setup`: it is authenticated by the `state` instead — 32 random bytes, made by a logged-in **Connect** call (Origin-checked POST), kept in the server's memory with the profile, the PKCE verifier and the redirect URI, valid 10 min, deleted on first use (also on error). Unknown, used or expired state → 400 page, nothing saved, no Google call.
+- The callback exchanges the code (with `code_verifier`), checks that both scopes were granted, calls `channels.list mine=true`, saves `refresh_token`, `channel_id`, `channel_title`, `uploads_playlist` in `secrets.json`, writes `youtube.channel` into `profile.yaml`, logs "YouTube connected: <title> (<id>)".
+- Then it answers a small page (CSP as everywhere, no script) with `<meta http-equiv="refresh" content="3;url=/#/accounts">` and a link. That navigation starts on our own origin, so the cookie is sent. Errors show the reason and the link only. The Host check stays on the callback; the Origin check applies to non-GET requests as before.
 - Expected post time (Queue page, wizard Preview): in-flight rows, then pickable rows in queue order, each take the next slot (`at`: next listed times; `every`: + interval), as if nothing fails. Paused, failed and invalid rows have none.
 
 Queue API:
@@ -563,11 +600,20 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 3. OAuth client type: **Desktop app**. Paste client ID + client secret into **Setup**. Redirect: `http://127.0.0.1:<port>/oauth/google/callback` (loopback; no tunnel needed).
 4. Privacy policy: the release includes `privacy-template.md`. Fill in name + email, publish it on any public page (e.g. Google Sites), paste the URL into the consent screen.
 5. **Check**: `channels.list` (`mine=true`, 1 unit) returns the channel.
-6. **YouTube API audit — required before YouTube is turned on.** Uploads from a project that has not passed it are locked private.
-   - **Setup** offers a test upload: private, to a test channel. Record the screen: connect flow + that upload.
-   - Submit the "YouTube API Services — Audit and Quota Extension" form with the recording and the privacy policy URL. Ask for quota = (uploads per day, all channels) × 1,600 + reserve.
-   - Default quota 10,000 units/day = 6 uploads/day across all channels.
-   - YouTube stays off in every profile until the user ticks "Audit approved" in **Setup**.
+6. **YouTube API audit — optional.** Only to raise quota above the default 100 uploads/day. Since 2 Nov 2026 uploads from unverified projects are no longer restricted to private ([revision history, 2 Nov 2026](https://developers.google.com/youtube/v3/revision_history)), so YouTube posts right after **Connect**. The app has no audit switch; an old `youtube.audit_approved` key in `settings.yaml` is ignored.
+   - For more quota: submit the "YouTube API Services — Audit and Quota Extension" form (screen recording of Connect + **Test upload (private)**, privacy policy URL). Ask for `uploads_per_day` / `quota_per_day` to match, then raise the same keys in `settings.yaml`. Since June 2026 `videos.insert` has its own bucket (default 100 uploads/day per project); everything else shares 10,000 units/day. With a thumbnail each upload also uses 50 units: 100 uploads × 52 = 5,200 units, so at the defaults the uploads bucket is the limit.
+7. Connect per profile (§12 "Connect and the login cookie"). Access tokens (1 h) live in memory only, one per refresh token per process. Refresh tokens: 7 days while the consent screen is in **Testing** (external user type), else until revoked or unused for 6 months; 100 per Google account per client (the oldest is dropped silently).
+
+`secrets.json` YouTube parts:
+
+```json
+{ "version": 1, "google": { "client_id": "….apps.googleusercontent.com", "client_secret": "…", "saved_at": "…" },
+  "profiles": { "cooking": { "youtube": {
+    "refresh_token": "…", "channel_id": "UC…", "channel_title": "…", "uploads_playlist": "UU…", "saved_at": "…", "invalid_since": null } } } }
+```
+
+- The client secret and every refresh/access token are on the redact list; `redact.ts` also masks `ya29.…`, `1//…`, `refresh_token=`, `client_secret=`, `code=` and JSON `"access_token": "…"` forms.
+- Google base URLs (`platforms/google.ts`) can be replaced only by a constructor option (`googleBase`), used by tests. No setting or env var.
 
 ## 15. Code layout
 
@@ -585,7 +631,9 @@ media-poster/              ← repo root
       instagram.ts        adapter; igMedia.ts: container params, post lookup
       igAccount.ts        /me, content_publishing_limit, refresh_access_token
       refresh.ts          refresh-tokens
-      youtube.ts
+      google.ts           OAuth (PKCE, code exchange, refresh), authorized calls, error mapping, channels/playlistItems
+      youtube.ts          adapter: resumable upload, thumbnail, recovery, test upload
+      ytQuota.ts          Pacific-day quota ledger (yt_quota)
       fake.ts             used by tests
     media/                ffprobe, fit rule, ffmpeg commands
     shared/               pure code used by Node and the browser (/shared/*.ts): limits, text rules, fit math, §5.1 rules, wizard draft
@@ -606,15 +654,18 @@ media-poster/              ← repo root
 interface PlatformAdapter {
   start(job: Job, saveContainer: (id: string) => void): Promise<string>;  // uploading; calls saveContainer as soon as an ID exists
   poll(job: Job): Promise<'processing' | 'ready' | { error: string }>;
-  publish(job: Job): Promise<{ remoteId: string; url: string }>;          // at most once per container
-  recover(job: Job): Promise<{ kind: 'published'; remoteId; url } | { kind: 'resume' } | { kind: 'restart'; reason }>;
+  publish(job: Job): Promise<{ remoteId; url; warning? }>;               // at most once per container (YouTube: §9.1 308 case)
+  recover(job: Job): Promise<{ kind: 'published'; remoteId; url; warning? } | { kind: 'resume'; noPostYet? } | { kind: 'restart'; reason }>;
   quotaLeft(account: string): Promise<number>;                           // posts still allowed now
+  blocked?(): string | null;                                             // this account cannot post now (token marked invalid)
+  limitText?(): string;                                                  // logged when quotaLeft() is 0
 }
 ```
 
 - `validate` is not part of it: `plan` checks every rule (§6) with the shared rules.
 - `Job` = profile, group ID, platform, account, group folder, parsed config, container ID, `publish_sent_at`.
-- `platforms/registry.ts` gives the adapter per (platform, profile) (null = not built, or no Instagram token). `fake.ts`: injectable delays (polls before ready), errors per call, crash points, quota, a count of real publishes per group and of publish calls per container; state in memory or in a JSON file.
+- `warning` (e.g. thumbnail not set) is logged as a `warn` event after `published` is recorded.
+- `platforms/registry.ts` gives the adapter per (platform, profile) (null = no Instagram token, or no YouTube connection / Google client). `fake.ts`: injectable delays (polls before ready), errors per call, crash points, quota, a count of real publishes per group and of publish calls per container; state in memory or in a JSON file.
 
 ## 16. Tests
 
@@ -636,10 +687,10 @@ Before go-live: **Test connection** per account; `publish --dry-run`.
 2. UI: login, Library, wizard, Settings, Accounts (no connect yet).
 3. `publish` with `fake.ts` + recovery tests.
 4. Instagram: connect, `/pub`, adapter.
-5. YouTube: connect, adapter, test channel (private uploads).
+5. YouTube: connect, adapter, test channel (private uploads). Done; tested against a local fake Google only.
 6. Setup page (§14), `install.ps1`, `uninstall.ps1`, CI + release workflows (§19). Test the install in a second, clean Windows user account on this PC.
-7. Submit the YouTube audit (§14.2).
-8. Deploy when the audit is approved.
+7. Optional: YouTube audit, only for more quota than the default (§14.2 item 6).
+8. Deploy (does not wait for step 7).
 
 ## 18. Check against current docs at build time
 
@@ -657,8 +708,25 @@ Checked in step 4 (Dec 2026, Graph API `v27.0`), from Meta's developer docs:
 - [ ] Not stated in the docs: whether carousel children must be `FINISHED` before the parent (we wait), whether stories take a caption (we send none).
 - [ ] Instagram publish limit per 24 h (Meta pages say 50 and 100). Read `content_publishing_limit` at runtime either way.
 - Instagram limits for reels, stories, carousel items: duration, file size, bitrate.
-- YouTube `videos.insert` cost (1,600 units) and default quota (10,000/day).
-- YouTube Shorts rule (vertical or square, ≤ 3 min).
+
+Checked in step 5 (15 Dec 2026), from Google's docs:
+
+- [x] Resumable upload ([guide](https://developers.google.com/youtube/v3/guides/using_resumable_upload_protocol)): `POST https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=…` with `Authorization`, `Content-Type: application/json; charset=UTF-8`, `X-Upload-Content-Length`, `X-Upload-Content-Type` (`video/*` or `application/octet-stream`), body = video resource → `200` + `Location` = session URI.
+- [x] Chunks: `PUT <session URI>`, `Content-Range: bytes FIRST-LAST/TOTAL`; every chunk but the last a multiple of 256 KB. `308` = incomplete, `Range: bytes=0-N` = bytes held (none → no header); next byte N+1. Overlapping or skipped bytes break the upload. Final answer `201` + video resource.
+- [x] Status query: empty `PUT`, `Content-Range: bytes */SIZE` → `308` (+ `Range`) while incomplete; a finished upload answers like its original completion answer. Retry 500/502/503/504 and lost connections with backoff; other 4xx/5xx are permanent.
+- [x] Session URIs have a "finite lifetime" (no number given); an expired one answers `404`. `410` is not mentioned (handled like 404).
+- [ ] Not stated: that no video exists before the final byte. Stated: `308` = "upload incomplete", and the video ID comes only in the completion answer. The design does not depend on it (§9.1: one session ⇒ at most one video).
+- [ ] The guide also says all chunks but the last are the same size. Here they are (the final chunk starts at a multiple of the chunk size), except after a resume from a server offset that is not a multiple of the chunk size: then one chunk is shorter (still a multiple of 256 KiB). First live test.
+- [x] Quota ([costs](https://developers.google.com/youtube/v3/determine_quota_cost), [revision history](https://developers.google.com/youtube/v3/revision_history)): since **1 Jun 2026** `videos.insert` and `search.list` have their own buckets; `videos.insert` costs 1 per call, default **100 per day** per project. All other methods share 10,000 units/day: `thumbnails.set` 50, `channels.list` 1, `playlistItems.list` 1. Reset at midnight Pacific Time. (Before: 1,600 units per upload, cut to ~100 on 4 Dec 2025.)
+- [ ] Not stated: whether the resumable status query and chunk PUTs cost quota. Counted as free here.
+- [x] Scopes: `youtube.upload` covers `videos.insert` and `thumbnails.set` ([videos.insert](https://developers.google.com/youtube/v3/docs/videos/insert), [thumbnails.set](https://developers.google.com/youtube/v3/docs/thumbnails/set)); `youtube.readonly` for `channels.list mine=true` and `playlistItems.list`. Omitted `privacyStatus` defaults to public; max file 256 GiB.
+- [x] Unaudited projects: since **2 Nov 2026** uploads from unverified projects are no longer restricted to private (revision history). The audit is still needed for more than the default quota. The app has no audit gate (§14.2 item 6).
+- [x] `thumbnails.set`: `POST https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=…` (media upload), `image/jpeg` or `image/png`, ≤ 50 MiB (2 MiB for Movies). Errors ([errors](https://developers.google.com/youtube/v3/docs/errors)): 403 `forbidden` "the user can't upload custom thumbnails", 429 `uploadRateLimitExceeded`, 404 `videoNotFound`. Custom thumbnails need a verified account ([YouTube Help](https://support.google.com/youtube/answer/72431)). Shorts: custom thumbnails allowed since 3 Nov 2026 only after processing succeeds; this app sets thumbnails for type `video` only (§5).
+- [x] videos.insert errors: 400 `uploadLimitExceeded` (channel daily limit, not project quota), 403 `forbidden`, 400 `invalidTitle`/`invalidDescription`/`invalidTags`/`invalidCategoryId`; core: 403 `quotaExceeded`, 403 `rateLimitExceeded`, 401 `authError`.
+- [x] Desktop app OAuth ([native apps](https://developers.google.com/identity/protocols/oauth2/native-app), [YouTube installed apps](https://developers.google.com/youtube/v3/guides/auth/installed-apps)): loopback `http://127.0.0.1:<port>` or `http://[::1]:<port>`, any free port; `localhost` possible but "may cause issues with client firewalls"; loopback still supported for Desktop app clients (retired for iOS/Android/Chrome). Auth endpoint `https://accounts.google.com/o/oauth2/v2/auth`, token endpoint `https://oauth2.googleapis.com/token`. PKCE: S256, verifier 43–128 chars. `client_secret` optional for Desktop clients (sent anyway). Refresh tokens are "always returned for installed applications"; we also send `access_type=offline` and `prompt=consent`. `invalid_grant` on refresh = expired or revoked → Connect again.
+- [ ] Not stated for loopback: whether a path (`/oauth/google/callback`) is accepted. First live test; if Google refuses it, use the root path with the same state rule.
+- [x] Refresh token expiry ([OAuth 2.0 overview](https://developers.google.com/identity/protocols/oauth2)): external + **Testing** → 7 days; otherwise until revoked, unused 6 months, or past 100 tokens per account per client.
+- [x] Shorts ([YouTube Help](https://support.google.com/youtube/answer/15424877)): square or vertical, up to 3 minutes (uploads after 15 Oct 2024). No API field.
 - [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test.
 - [ ] Meta dashboard **Generate token** (Instagram Login, tester account) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
 - `conhost.exe --headless` starts Node with no console window on Windows 10 and 11. (The budget site uses a `.vbs` file; VBScript is being removed from Windows, so the shared installer does not use it.)

@@ -42,7 +42,7 @@ export function makeDeps(settings: Settings, store: Store, over: Partial<Deps> =
   return {
     settings,
     store,
-    adapters: registry(settings, { warn: (m) => store.logEvent({}, 'warn', m) }),
+    adapters: registry(settings, { warn: (m) => store.logEvent({}, 'warn', m), store, tz: over.tz, now: over.now }),
     now: () => new Date(),
     tz: localZone(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

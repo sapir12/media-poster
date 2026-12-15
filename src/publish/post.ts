@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configPath } from '../plan/plan.ts';
-import { Abort, holdOf, type Config, type Job, type PollResult } from '../platforms/platform.ts';
+import { Abort, holdOf, type Config, type Job, type PollResult, type Published } from '../platforms/platform.ts';
 import { change, slotHistory, useSlot, type RowFields } from '../store/posts.ts';
 import type { Level, PostKey, PostRow, State } from '../store/store.ts';
 import { log, type Deps, type Queue } from './deps.ts';
@@ -69,7 +69,7 @@ export function failOrHold(d: Deps, key: PostKey, from: State, attempts: number,
   log(d, key, 'info', `slot ${localText(slot, d.tz)} stays open; the next run tries again`);
 }
 
-export function record(d: Deps, q: Queue, key: PostKey, from: State, res: { remoteId: string; url: string }, slot: string | null): void {
+export function record(d: Deps, q: Queue, key: PostKey, from: State, res: Published, slot: string | null): void {
   const now = d.now();
   const fields: RowFields = {
     state: 'published', remote_id: res.remoteId, url: res.url, published_at: now.toISOString(), error: null,
@@ -82,6 +82,7 @@ export function record(d: Deps, q: Queue, key: PostKey, from: State, res: { remo
     return true;
   });
   if (!done) return;
+  if (res.warning) log(d, key, 'warn', res.warning);
   d.onStep?.('recorded', key);
   for (const r of renameGroups(d.store, q.profile, q.dir, d.rename, key.groupId)) {
     d.print(`${q.profile}  ${r.from} → ${r.to}${r.error ? `  failed: ${r.error}` : ''}`);
@@ -109,7 +110,12 @@ export async function processing(d: Deps, q: Queue, key: PostKey, job: Job, atte
     await d.sleep(d.pollEveryMs);
   }
   if (!move(d, key, 'processing', { publish_sent_at: d.now().toISOString() })) return;
-  let res: { remoteId: string; url: string };
+  await sendPublish(d, q, key, job, slot);
+}
+
+// The publish call. An error leaves the row in processing with publish_sent_at; the next run asks the platform.
+export async function sendPublish(d: Deps, q: Queue, key: PostKey, job: Job, slot: string | null): Promise<void> {
+  let res: Published;
   try {
     res = await q.adapter.publish(job);
   } catch (e) {
