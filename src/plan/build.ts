@@ -6,14 +6,15 @@ import type { Platform } from '../store/store.ts';
 import type { MediaInfo, Probe } from '../media/probe.ts';
 import { isMediaName, kindOfName } from '../media/kinds.ts';
 import { FIT_MODES, fitItem, imageTarget, uploadPath, verticalTarget, type FitItem } from '../media/fit.ts';
-import {
-  GROUP_MAX_FILES, IG_REEL_MAX_S, IG_REEL_MIN_S, IG_STORY_MAX_S, YT_SHORT_MAX_S,
-} from '../limits.ts';
+import { GROUP_MAX_FILES } from '../shared/limits.ts';
+import { durationFits, durationRange, igTypes, youtubeOff, ytDefaultType } from '../shared/rules.ts';
 import type { GroupName } from './names.ts';
 import type { FileStat } from './hash.ts';
 import { frontMatter } from './readme.ts';
 import { naturalCompare } from './natural.ts';
-import { captionProblems, descriptionProblems, expand, titleProblems, type TextVars } from './text.ts';
+import {
+  captionProblems, descriptionProblems, expand, renderTitle, titleProblems, type TextVars,
+} from '../shared/text.ts';
 
 export type Outcome =
   | { kind: 'off'; reason: string }
@@ -31,6 +32,13 @@ export interface GroupInput {
   hash: string;
 }
 
+export const OFF_REASONS = {
+  notConnected: 'not connected in profile.yaml',
+  offInReadme: 'off in README.md',
+  multiFile: 'groups of 2+ files are Instagram only',
+  videoOnly: 'YouTube accepts video only',
+} as const;
+
 type Block = Obj | 'off';
 
 interface Ctx extends GroupInput {
@@ -46,13 +54,13 @@ function rethrowUnlessInvalid(e: unknown): void {
   if (!(e instanceof Invalid)) throw e;
 }
 
-function block(fm: Obj, key: Platform): Block {
+export function block(fm: Obj, key: Platform): Block {
   const v = fm[key];
   if (v === 'off' || v === false) return 'off';
   return obj(v, key);
 }
 
-function mediaList(fm: Obj, files: FileStat[], youtube: Block): string[] {
+export function mediaList(fm: Obj, files: FileStat[], youtube: Block): string[] {
   const thumb = isObj(youtube) && typeof youtube.thumbnail === 'string' ? youtube.thumbnail : null;
   const names = fm.media === undefined || fm.media === null
     ? files.map((f) => f.name).filter((n) => isMediaName(n) && n !== thumb).sort(naturalCompare)
@@ -99,18 +107,18 @@ function base(c: Ctx, platform: Platform, type: string, items: FitItem[]): Obj {
 function instagram(c: Ctx): Obj {
   const b = c.blocks.instagram as Obj;
   const P = 'instagram';
-  const types = c.media.length > 1 ? ['carousel'] : c.infos[0].kind === 'video' ? ['reel', 'story'] : ['image', 'story'];
+  const types = igTypes(c.infos);
   const type = oneOf(b, 'type', P, types, types[0]);
   const mode = oneOf(b, 'fit', P, FIT_MODES, 'auto');
   const caption = expand(str(b, 'caption', P, c.profile.templates.caption[0]), c.vars);
   const problems = captionProblems(caption);
+  const range = durationRange('instagram', type);
   c.infos.forEach((info, i) => {
-    if (info.kind !== 'video') return;
+    if (!range || durationFits('instagram', type, info)) return;
     const d = info.duration;
-    if (type === 'reel' && (d < IG_REEL_MIN_S || d > IG_REEL_MAX_S)) {
-      problems.push(`${c.media[i]}: ${d} s; reel needs ${IG_REEL_MIN_S} s to ${IG_REEL_MAX_S} s`);
-    }
-    if (type === 'story' && d > IG_STORY_MAX_S) problems.push(`${c.media[i]}: ${d} s; story max ${IG_STORY_MAX_S} s`);
+    problems.push(type === 'reel'
+      ? `${c.media[i]}: ${d} s; reel needs ${range.min} s to ${range.max} s`
+      : `${c.media[i]}: ${d} s; ${type} max ${range.max} s`);
   });
   fail(problems);
   const first = c.infos[0];
@@ -143,11 +151,9 @@ function youtube(c: Ctx): Obj {
   const P = 'youtube';
   const info = c.infos[0];
   const src = c.media[0];
-  const defType = info.height >= info.width && info.duration <= YT_SHORT_MAX_S ? 'short' : 'video';
-  const type = oneOf(b, 'type', P, ['short', 'video'], defType);
+  const type = oneOf(b, 'type', P, ['short', 'video'], ytDefaultType(info));
   const mode = oneOf(b, 'fit', P, FIT_MODES, 'auto');
-  const rawTitle = str(b, 'title', P, c.profile.templates.title[0]);
-  const title = expand(rawTitle, c.vars) || (rawTitle === '' ? '' : c.name.date);
+  const title = renderTitle(str(b, 'title', P, c.profile.templates.title[0]), c.vars);
   if (title === '') throw new Invalid('youtube.title is empty');
   const description = expand(str(b, 'description', P, c.profile.templates.description[0]), c.vars);
   const d = c.profile.defaults;
@@ -157,8 +163,8 @@ function youtube(c: Ctx): Obj {
   const tags = strList(b, 'tags', P, []);
   const problems = [...titleProblems(title), ...descriptionProblems(description)];
   const thumb = thumbnail(c, b, type, problems);
-  if (type === 'short' && info.duration > YT_SHORT_MAX_S) {
-    problems.push(`${src}: ${info.duration} s; short max ${YT_SHORT_MAX_S} s`);
+  if (!durationFits('youtube', type, info)) {
+    problems.push(`${src}: ${info.duration} s; short max ${durationRange('youtube', type)!.max} s`);
   }
   fail(problems);
   let item: FitItem;
@@ -176,11 +182,10 @@ function youtube(c: Ctx): Obj {
 
 const BUILDERS: Record<Platform, (c: Ctx) => Obj> = { instagram, youtube };
 
-function notAllowed(platform: Platform, media: string[], infos: MediaInfo[]): string | null {
+function notAllowed(platform: Platform, infos: MediaInfo[]): string | null {
   if (platform !== 'youtube') return null;
-  if (media.length > 1) return 'groups of 2+ files are Instagram only';
-  if (infos[0].kind !== 'video') return 'YouTube accepts video only';
-  return null;
+  const off = youtubeOff(infos);
+  return off ? OFF_REASONS[off] : null;
 }
 
 export async function buildGroup(g: GroupInput, probe: Probe): Promise<Record<Platform, Outcome>> {
@@ -188,8 +193,8 @@ export async function buildGroup(g: GroupInput, probe: Probe): Promise<Record<Pl
   let blocks: Record<Platform, Block> | null = null;
   const each = (fn: (p: Platform) => Outcome): Record<Platform, Outcome> => ({ instagram: fn('instagram'), youtube: fn('youtube') });
   const gate = (p: Platform): Outcome | null => {
-    if (!connected[p]) return { kind: 'off', reason: 'not connected in profile.yaml' };
-    if (blocks?.[p] === 'off') return { kind: 'off', reason: 'off in README.md' };
+    if (!connected[p]) return { kind: 'off', reason: OFF_REASONS.notConnected };
+    if (blocks?.[p] === 'off') return { kind: 'off', reason: OFF_REASONS.offInReadme };
     return null;
   };
   const groupError = (e: unknown): Record<Platform, Outcome> => {
@@ -213,7 +218,7 @@ export async function buildGroup(g: GroupInput, probe: Probe): Promise<Record<Pl
   return each((p) => {
     const gated = gate(p);
     if (gated) return gated;
-    const reason = notAllowed(p, media, infos);
+    const reason = notAllowed(p, infos);
     if (reason) return { kind: 'off', reason };
     try {
       return { kind: 'config', config: BUILDERS[p](ctx) };

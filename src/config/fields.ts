@@ -1,9 +1,13 @@
 export type Obj = Record<string, unknown>;
 
-export class Invalid extends Error {}
+export class Invalid extends Error {
+  field: string | null = null;
+}
 
 export function fieldError(path: string, msg: string): Invalid {
-  return new Invalid(`${path || '(root)'}: ${msg}`);
+  const e = new Invalid(`${path || '(root)'}: ${msg}`);
+  e.field = path || null;
+  return e;
 }
 
 export function join(path: string, key: string | number): string {

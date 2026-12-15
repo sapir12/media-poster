@@ -40,6 +40,13 @@ export interface EventRow {
   message: string;
 }
 
+export interface EventFilter {
+  profile?: string;
+  platform?: string;
+  level?: string;
+  limit?: number;
+}
+
 export interface Store {
   getPost(key: PostKey): PostRow | undefined;
   listPosts(profile: string, groupId: string): PostRow[];
@@ -48,6 +55,7 @@ export interface Store {
   deletePost(key: PostKey): void;
   logEvent(key: Partial<PostKey>, level: Level, message: string): void;
   listEvents(): EventRow[];
+  queryEvents(filter: EventFilter): EventRow[];
   transaction<T>(fn: () => T): T;
   close(): void;
 }
@@ -69,6 +77,12 @@ export function open(dbPath: string): Store {
   const eventStmt = db.prepare(
     'INSERT INTO event (at, profile, group_id, platform, level, message) VALUES (?, ?, ?, ?, ?, ?)');
   const eventsStmt = db.prepare('SELECT * FROM event ORDER BY rowid');
+  const queryStmt = db.prepare(`
+    SELECT at, profile, group_id, platform, level, message FROM event
+    WHERE (:profile = '' OR profile = :profile)
+      AND (:platform = '' OR platform = :platform)
+      AND (:level = '' OR level = :level)
+    ORDER BY rowid DESC LIMIT :limit`);
 
   function transaction<T>(fn: () => T): T {
     db.exec('BEGIN');
@@ -101,6 +115,9 @@ export function open(dbPath: string): Store {
     deletePost: (k) => { deleteStmt.run(k.profile, k.groupId, k.platform); },
     logEvent,
     listEvents: () => eventsStmt.all() as unknown as EventRow[],
+    queryEvents: (f) => queryStmt.all({
+      profile: f.profile ?? '', platform: f.platform ?? '', level: f.level ?? '', limit: f.limit ?? 500,
+    }) as unknown as EventRow[],
     transaction,
     close: () => db.close(),
   };

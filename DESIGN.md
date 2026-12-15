@@ -35,6 +35,9 @@ media-poster/
   data/
     state.sqlite
     secrets.json                    ← tokens; not in git; readable only by your Windows user
+    password.json                   ← UI password, scrypt hash + salt; not in git
+    session.key                     ← random key that signs the login cookie
+    uploads/                        ← wizard staging: <batch>/ files + .previews/; deleted 24 h after last change (at serve start)
   media/
     cooking/                        ← profile
       profile.yaml
@@ -406,8 +409,9 @@ UI buttons call the same code: **Rescan** = `plan`; **Post now** = `publish` for
 
 ## 12. UI
 
-- Login: password, same as the budget site.
-- Language: he | ar | en. he and ar → `<html dir="rtl">`. Every text input has `dir="auto"`.
+- Login: password, same as the budget site. First visit with no password → set-password page (min 8 characters). Cookie: HttpOnly, SameSite=Strict, 30 days. Requests with a `Host` other than `127.0.0.1:<port>` or `localhost:<port>` are rejected.
+- Language: he | ar | en (`language` in `settings.yaml`, default `en`). he and ar → `<html dir="rtl">`. Every text input has `dir="auto"`.
+- Library **Delete** moves the group folder to `<profile>/.trash/<folder>` (`~2`, `~3`… on a name clash). Nothing is deleted; SQLite rows stay, so a group moved back is not posted twice. Refused while a platform is `converting`, `uploading` or `processing`.
 
 | Page | Shows | Actions |
 |---|---|---|
@@ -444,6 +448,35 @@ Each step opens with a default selected. **Next** accepts it.
 9. **Preview** — per group: `README.md`, each config, next slot time per platform. **Save** → writes the folders → runs `plan` for them.
 
 Steps 5–8 have **Apply to all groups**, with per-group override.
+
+### 13.1 Wizard details
+
+- **Back**/**Next** keep every choice. **Next** shows what blocks it (same rules as the server). Earlier steps can be opened from the step list.
+- **Profile**: default = last used (browser `localStorage`). Changing it resets the choices of steps 3–8 to that profile's defaults.
+- **Upload**: drag-and-drop or file picker; one file at a time, streamed to `data/uploads/<batch>/`; per-file progress; max 10 GB; names cleaned (last path part only, Windows-forbidden characters → `_`, clash → `name-2.ext`); then `ffprobe`.
+- **Groups**: up/down buttons next to drag-and-drop. **Split** turns a group of N into N groups of 1 with default choices. Merge keeps the first ticked group's choices.
+- **Fit**: one choice per group per platform (the README has one `fit` per platform block); one preview frame per item, made by ffmpeg with the §10 filters, 270 px wide. YouTube type `video` has no fit.
+- **Text**: the optional slug (folder name, `{slug}`) is typed here. Template = pick one of `profile.yaml`'s templates; Free text starts from the template's text.
+- **Apply to all groups** = a button on each group: copies that group's choices of the step to every other group where they are allowed (e.g. story is not copied to a carousel or to a 10-min video). Changes made after that apply to one group only. Thumbnails are never copied.
+- **Save**: the server checks every rule again (2+ files → Instagram only, images → no YouTube, platform connected, ≤ 10 files, types and durations, text limits), then runs plan's build on the staged files; any `invalid` result → nothing is written. Folder time = save time; if a group ID is taken (folders, `.trash`, SQLite) the time moves on by 1 s.
+- **README written**: `media` always; other fields only when they differ from the §5.2 default. A platform the user turned off is written as `off` only when the default would be on.
+- **Edit** (Library): steps 3–9; files fixed, order can change; no merge/split; slug fixed. README.md is rewritten in place (atomic); its body text and keys the wizard does not set (`share_to_feed`, `tags`, …) are kept. Refused (409) when a platform is `converting` or later. A new thumbnail is uploaded to a batch and moved into the folder on Save.
+
+### 13.2 Wizard API
+
+| Method + path | Does |
+|---|---|
+| `GET /api/wizard/meta` | profiles, `fit_crop_max`, image max width |
+| `POST /api/uploads` | new staging batch → `{ batch }` |
+| `PUT /api/uploads/<batch>/<name>` | raw file body, streamed → `{ name, size, kind, width, height, duration }` |
+| `DELETE /api/uploads/<batch>[/<name>]` | drop a batch or one file |
+| `GET /api/uploads/<batch>/frame/<name>?fit=crop\|pad\|none&w=&h=` | preview JPEG (cached in `.previews/`) |
+| `POST /api/wizard/preview` | draft → per group: folder, README.md, each config (or off/invalid); writes nothing |
+| `POST /api/wizard/save` | draft → folders written, plan run → `{ folders, lines }` |
+| `GET /api/library/<profile>/<folder>/edit` | files + draft from README.md |
+| `GET /api/library/<profile>/<folder>/frame/<name>?…` | preview JPEG; cache in `data/uploads/edit-<hash>/` |
+| `POST /api/library/<profile>/<folder>/preview` | like wizard preview, for one group |
+| `PUT /api/library/<profile>/<folder>` | rewrite README.md, run plan |
 
 ## 14. Platform setup (each user, one time)
 
@@ -492,6 +525,7 @@ media-poster/              ← repo root
       youtube.ts
       fake.ts             used by tests
     media/                ffprobe, fit rule, ffmpeg commands
+    shared/               pure code used by Node and the browser (/shared/*.ts): limits, text rules, fit math, §5.1 rules, wizard draft
     store/                SQLite
     web/                  server, pages, wizard, setup, /pub, /oauth
   tests/

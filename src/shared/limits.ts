@@ -15,3 +15,5 @@ export const YT_SHORT_MAX_S = 3 * 60;
 
 export const VERTICAL_WIDTH = 1080;
 export const VERTICAL_HEIGHT = 1920;
+
+export const UPLOAD_MAX_BYTES = 10 * 1024 ** 3;

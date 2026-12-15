@@ -1,0 +1,95 @@
+import type { DraftGroup } from '../shared/draft.ts';
+import type { Profile } from '../config/profile.ts';
+import type { Language } from '../config/settings.ts';
+import type { Level, Platform, State } from '../store/store.ts';
+
+export type { Profile, Language, Level, Platform, State };
+
+export interface PlatformState {
+  state: State;
+  error: string | null;
+  paused: boolean;
+}
+
+export interface LibraryGroup {
+  folder: string;
+  id: string | null;
+  error: string | null;
+  // true: invalid folder name or duplicate group ID; plan ignores the folder.
+  broken: boolean;
+  platforms: Record<Platform, PlatformState | null>;
+  offReasons: Record<Platform, string | null>;
+}
+
+export interface LibraryProfile {
+  id: string;
+  error: string | null;
+  groups: LibraryGroup[];
+}
+
+export interface GroupFiles {
+  readme: string | null;
+  configs: Record<Platform, string | null>;
+}
+
+export interface ProfileEntry {
+  id: string;
+  profile: Profile | null;
+  error: string | null;
+}
+
+export interface GlobalSettings {
+  language: Language;
+  fit_crop_max: number;
+}
+
+export interface ApiErrorBody {
+  error: string;
+  code: string;
+  field?: string;
+}
+
+export interface StagedFile {
+  name: string;
+  size: number;
+  kind: 'video' | 'image';
+  width: number;
+  height: number;
+  duration: number;
+}
+
+export interface WizardMeta {
+  fitCropMax: number;
+  imageMaxWidth: number;
+  profiles: ProfileEntry[];
+}
+
+export type ConfigPreview =
+  | { kind: 'config'; text: string }
+  | { kind: 'off'; reason: string }
+  | { kind: 'invalid'; error: string };
+
+export interface GroupPreview {
+  folder: string;
+  readme: string;
+  configs: Record<Platform, ConfigPreview>;
+}
+
+export interface SaveLine {
+  group: string;
+  platform: Platform | null;
+  state: string;
+  error: string | null;
+}
+
+export interface SaveResult {
+  folders: string[];
+  lines: SaveLine[];
+}
+
+export interface EditData {
+  profile: string;
+  folder: string;
+  files: StagedFile[];
+  group: DraftGroup;
+}

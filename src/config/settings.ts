@@ -3,8 +3,16 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { obj, str, num, int, bool, oneOf, Invalid } from './fields.ts';
 
+export const LANGUAGES = ['he', 'ar', 'en'] as const;
+export type Language = (typeof LANGUAGES)[number];
+export const TUNNEL_MODES = ['quick', 'named'] as const;
+
 export interface Settings {
   paths: { data: string; media: string };
+  port: number;
+  pub_port: number;
+  tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string };
+  language: Language;
   fit_crop_max: number;
   encode: {
     video: {
@@ -28,11 +36,19 @@ export function parseSettings(text: string, home: string): Settings {
   const v = obj(encode.video, 'encode.video');
   const a = obj(encode.audio, 'encode.audio');
   const i = obj(encode.image, 'encode.image');
+  const tunnel = obj(root.tunnel, 'tunnel');
   return {
     paths: {
       data: resolve(home, str(paths, 'data', 'paths', './data')),
       media: resolve(home, str(paths, 'media', 'paths', './media')),
     },
+    port: int(root, 'port', '', 8420, 1, 65535),
+    pub_port: int(root, 'pub_port', '', 8421, 1, 65535),
+    tunnel: {
+      mode: oneOf(tunnel, 'mode', 'tunnel', TUNNEL_MODES, 'quick'),
+      domain: str(tunnel, 'domain', 'tunnel', ''),
+    },
+    language: oneOf(root, 'language', '', LANGUAGES, 'en'),
     fit_crop_max: num(root, 'fit_crop_max', '', 0.2, 0, 1),
     encode: {
       video: {

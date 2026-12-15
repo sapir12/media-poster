@@ -13,3 +13,11 @@ export function frontMatter(readme: Buffer | null): Obj {
     throw new Invalid(`README.md: ${(e as Error).message.split('\n')[0]}`);
   }
 }
+
+// The text after the front matter (for people; plan ignores it).
+export function readmeBody(readme: string): string {
+  const lines = readme.replace(/^\uFEFF/, '').split(/\r?\n/);
+  if (lines[0]?.trimEnd() !== '---') return lines.join('\n');
+  const end = lines.findIndex((l, i) => i > 0 && l.trimEnd() === '---');
+  return end < 0 ? '' : lines.slice(end + 1).join('\n');
+}

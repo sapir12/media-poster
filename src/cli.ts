@@ -1,9 +1,14 @@
 import { formatLine, runPlan } from './app.ts';
+import { serve } from './serve.ts';
 
-const USAGE = 'usage: cli.ts plan [--media <dir>]';
+const USAGE = 'usage: cli.ts plan [--media <dir>] | serve';
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
+  if (command === 'serve' && rest.length === 0) {
+    await serve();
+    return 0;
+  }
   if (command !== 'plan') {
     console.error(USAGE);
     return 2;

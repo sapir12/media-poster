@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   byteCount, captionProblems, charCount, descriptionProblems, expand, hashtagCount, titleProblems,
-} from '../src/plan/text.ts';
+} from '../src/shared/text.ts';
 
 test('characters vs bytes', () => {
   assert.deepEqual([charCount('יום בים'), byteCount('יום בים')], [7, 13]);
