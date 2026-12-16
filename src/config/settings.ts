@@ -11,7 +11,8 @@ export interface Settings {
   paths: { data: string; media: string };
   port: number;
   pub_port: number;
-  tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string; cloudflared: string };
+  // ready_timeout_s: quick mode, seconds from the start of cloudflared until the tunnel must be ready.
+  tunnel: { mode: (typeof TUNNEL_MODES)[number]; domain: string; cloudflared: string; ready_timeout_s: number };
   language: Language;
   fit_crop_max: number;
   retries: number;
@@ -54,6 +55,7 @@ export function parseSettings(text: string, home: string): Settings {
       mode: oneOf(tunnel, 'mode', 'tunnel', TUNNEL_MODES, 'quick'),
       domain: str(tunnel, 'domain', 'tunnel', ''),
       cloudflared: str(tunnel, 'cloudflared', 'tunnel', ''),
+      ready_timeout_s: int(tunnel, 'ready_timeout_s', 'tunnel', 90, 10, 600),
     },
     language: oneOf(root, 'language', '', LANGUAGES, 'en'),
     fit_crop_max: num(root, 'fit_crop_max', '', 0.2, 0, 1),

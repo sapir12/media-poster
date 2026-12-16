@@ -57,15 +57,18 @@ export interface PlatformAdapter {
   blocked?(): string | null;
   // The text logged when quotaLeft() is 0; default "limit reached".
   limitText?(): string;
+  // true when start() needs the public tunnel for this config (the tunnel back-off then holds it).
+  needsTunnel?(config: Config): boolean;
 }
 
-// auth: token invalid or missing a permission · rate: rate or publishing limit.
+// auth: token invalid or missing a permission · rate: rate or publishing limit · tunnel: the quick tunnel did not
+// start or cloudflared is missing (also starts the tunnel back-off, pub/backoff.ts).
 // Such an error does not count as an attempt; the row goes back to pending and the slot stays open.
-export type Hold = 'auth' | 'rate';
+export type Hold = 'auth' | 'rate' | 'tunnel';
 
 export function holdOf(e: unknown): Hold | null {
   const h = e && typeof e === 'object' ? (e as { hold?: unknown }).hold : null;
-  return h === 'auth' || h === 'rate' ? h : null;
+  return h === 'auth' || h === 'rate' || h === 'tunnel' ? h : null;
 }
 
 // null = no adapter for this platform, or the profile has no token.

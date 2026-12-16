@@ -10,6 +10,7 @@ import type { Registry } from '../src/platforms/platform.ts';
 import { makeDeps, type Deps } from '../src/publish/deps.ts';
 import { publishRun } from '../src/publish/run.ts';
 import { createExposer, type Exposer } from '../src/pub/expose.ts';
+import { NO_START, TunnelError } from '../src/pub/tunnel.ts';
 import { open, type Store } from '../src/store/store.ts';
 import { startFakeGraph, type FakeGraph } from './fakeGraph.ts';
 import { fakeProbe, write } from './helpers.ts';
@@ -34,7 +35,8 @@ export interface IgFixture {
   store: Store;
   graph: FakeGraph;
   exposer: Exposer;
-  tunnels: { opened: number; stopped: number };
+  // fail > 0: the next openTunnel calls throw "tunnel did not start" (fail counts down).
+  tunnels: { opened: number; stopped: number; fail: number; failed: number };
   clock: { t: number };
   lines: string[];
   deps: Deps;
@@ -77,10 +79,15 @@ export async function igFixture(
   setIgSecret(settings.paths.data, 'cooking', unified
     ? { token, kind, host: 'graph.facebook.com', user_id: USER, username: 'cook', client_business_id: BUSINESS, saved_at: now().toISOString(), expires_at: null }
     : { token, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null });
-  const tunnels = { opened: 0, stopped: 0 };
+  const tunnels = { opened: 0, stopped: 0, fail: 0, failed: 0 };
   const exposer = createExposer({
     port: 0,
     openTunnel: async (port) => {
+      if (tunnels.fail > 0) {
+        tunnels.fail--;
+        tunnels.failed++;
+        throw new TunnelError(NO_START);
+      }
       tunnels.opened++;
       return { url: `http://127.0.0.1:${port}`, stop: async () => { tunnels.stopped++; } };
     },
@@ -94,7 +101,7 @@ export async function igFixture(
   const lines: string[] = [];
   const fast = async () => undefined;
   const graphBases = unified ? { unified: graph.url, instagram: NOWHERE } : { instagram: graph.url, unified: NOWHERE };
-  const real = registry(settings, { graphBases, exposer, sleep: fast, childPollMs: 0 });
+  const real = registry(settings, { graphBases, exposer, sleep: fast, childPollMs: 0, ruploadBase: unified ? graph.url : NOWHERE });
   const deps = makeDeps(settings, store, {
     adapters: real,
     now,

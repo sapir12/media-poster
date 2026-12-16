@@ -5,25 +5,27 @@ import type { Params } from './graph.ts';
 
 export const isImage = (upload: string): boolean => /^\.jpe?g$/i.test(extname(upload));
 
-const media = (upload: string, url: string): Params => (isImage(upload) ? { image_url: url } : { video_url: url });
+// url null: the video goes by resumable upload (rupload.ts), so the container gets upload_type=resumable.
+const video = (url: string | null): Params => (url === null ? { upload_type: 'resumable' } : { video_url: url });
+const media = (upload: string, url: string | null): Params => (isImage(upload) ? { image_url: url ?? '' } : video(url));
 
-export function singleParams(config: Config, upload: string, url: string): Params {
+export function singleParams(config: Config, upload: string, url: string | null): Params {
   const caption = String(config.caption ?? '');
   if (config.type === 'story') return { media_type: 'STORIES', ...media(upload, url) };
   if (config.type === 'reel') {
     return {
-      media_type: 'REELS', video_url: url, caption,
+      media_type: 'REELS', ...video(url), caption,
       share_to_feed: String(config.share_to_feed !== false),
       thumb_offset: String(Number(config.thumb_offset_ms ?? 0)),
     };
   }
-  return { image_url: url, caption };
+  return { image_url: url ?? '', caption };
 }
 
-export function childParams(upload: string, url: string): Params {
+export function childParams(upload: string, url: string | null): Params {
   return isImage(upload)
-    ? { is_carousel_item: 'true', image_url: url }
-    : { is_carousel_item: 'true', media_type: 'VIDEO', video_url: url };
+    ? { is_carousel_item: 'true', image_url: url ?? '' }
+    : { is_carousel_item: 'true', media_type: 'VIDEO', ...video(url) };
 }
 
 export const parentParams = (config: Config, children: string[]): Params =>

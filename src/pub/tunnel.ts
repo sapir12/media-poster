@@ -1,10 +1,12 @@
 // The public address in front of /pub (DESIGN §9.2). quick: a cloudflared child process per upload; named: fixed domain.
+// Quick mode is ready when cloudflared printed its URL and "Registered tunnel connection" and ready.ts passes.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import type { Settings } from '../config/settings.ts';
+import type { Hold } from '../platforms/platform.ts';
 import { removeTunnelPid, tunnelPidPath, writeTunnelPid } from './orphan.ts';
-import { HEALTH_PATH } from './server.ts';
+import { readyCheck, type ReadyCheck } from './ready.ts';
 
 export interface Tunnel {
   url: string;
@@ -15,7 +17,15 @@ export type OpenTunnel = (port: number) => Promise<Tunnel>;
 
 export const NOT_FOUND = 'cloudflared not found — install it with: winget install Cloudflare.cloudflared';
 export const NO_START = 'tunnel did not start';
-const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+const URL_RE = /https:\/\/([a-z0-9-]+\.trycloudflare\.com)/;
+const REGISTERED = 'Registered tunnel connection';
+const POLL_MS = 2_000;
+export const READY_TIMEOUT_S = 90;
+
+// Not counted as an attempt (platform.ts Hold); starts the tunnel back-off (backoff.ts).
+export class TunnelError extends Error {
+  hold: Hold = 'tunnel';
+}
 const WINGET_PATH = 'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe';
 
 // settings.yaml tunnel.cloudflared, else PATH, else the winget install folder.
@@ -32,20 +42,13 @@ export interface QuickOptions {
   // Program and leading arguments, e.g. [cloudflared.exe] (tests: [node, fake-script]).
   command: string[];
   port: number;
+  // From the spawn until ready; default tunnel.ready_timeout_s (90 s).
   timeoutMs?: number;
-  // true when GET <url>/pub/health answers 204.
-  healthy?: (url: string) => Promise<boolean>;
+  // Asked every pollMs after the URL and "Registered tunnel connection" were printed; default ready.ts.
+  ready?: ReadyCheck;
+  pollMs?: number;
   // data/tunnel.pid: PID + port, so a later run can stop an orphan (orphan.ts).
   pidFile?: string;
-}
-
-async function health(url: string): Promise<boolean> {
-  try {
-    const res = await fetch(url + HEALTH_PATH, { signal: AbortSignal.timeout(5_000) });
-    return res.status === 204;
-  } catch {
-    return false;
-  }
 }
 
 export function startQuickTunnel(o: QuickOptions): Promise<Tunnel> {
@@ -73,7 +76,8 @@ export function startQuickTunnel(o: QuickOptions): Promise<Tunnel> {
     await exited;
     forget();
   };
-  const healthy = o.healthy ?? health;
+  const ready = o.ready ?? readyCheck();
+  const pollMs = o.pollMs ?? POLL_MS;
   return new Promise<Tunnel>((resolve, reject) => {
     let done = false;
     const finish = (err: Error | null, url?: string) => {
@@ -83,23 +87,29 @@ export function startQuickTunnel(o: QuickOptions): Promise<Tunnel> {
       if (err) void stop().then(() => reject(err));
       else resolve({ url: url!, stop });
     };
-    const timer = setTimeout(() => finish(new Error(NO_START)), o.timeoutMs ?? 60_000);
-    child.once('error', (e: NodeJS.ErrnoException) => finish(new Error(e.code === 'ENOENT' ? NOT_FOUND : `${NO_START}: ${e.message}`)));
-    child.once('exit', () => finish(new Error(NO_START)));
-    let seen = '';
+    const timer = setTimeout(() => finish(new TunnelError(NO_START)), o.timeoutMs ?? READY_TIMEOUT_S * 1000);
+    child.once('error', (e: NodeJS.ErrnoException) =>
+      finish(new TunnelError(e.code === 'ENOENT' ? NOT_FOUND : `${NO_START}: ${e.message}`)));
+    child.once('exit', () => finish(new TunnelError(NO_START)));
+    let host = '';
+    let registered = false;
+    let polling = false;
     let tail = '';
+    const poll = async () => {
+      while (!done) {
+        if (await ready(host)) return finish(null, `https://${host}`);
+        if (done) return;
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+    };
     const onData = (chunk: Buffer) => {
-      if (seen) return;
-      tail = (tail + chunk.toString('utf8')).slice(-4096);
-      const m = URL_RE.exec(tail);
-      if (!m) return;
-      seen = m[0];
-      void (async () => {
-        while (!done) {
-          if (await healthy(seen)) return finish(null, seen);
-          await new Promise((r) => setTimeout(r, 1_000));
-        }
-      })();
+      if (polling) return;
+      tail = (tail + chunk.toString('utf8')).slice(-8192);
+      host ||= URL_RE.exec(tail)?.[1] ?? '';
+      registered ||= tail.includes(REGISTERED);
+      if (!host || !registered) return;
+      polling = true;
+      void poll();
     };
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
@@ -115,7 +125,9 @@ export function tunnelOpener(settings: Settings): OpenTunnel {
   }
   return (port) => {
     const exe = findCloudflared(settings.tunnel.cloudflared);
-    if (!exe) return Promise.reject(new Error(NOT_FOUND));
-    return startQuickTunnel({ command: [exe], port, pidFile: tunnelPidPath(settings.paths.data) });
+    if (!exe) return Promise.reject(new TunnelError(NOT_FOUND));
+    return startQuickTunnel({
+      command: [exe], port, pidFile: tunnelPidPath(settings.paths.data), timeoutMs: settings.tunnel.ready_timeout_s * 1000,
+    });
   };
 }

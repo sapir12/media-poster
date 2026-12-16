@@ -34,8 +34,19 @@ function assertPublished(f: IgFixture, id: string): void {
     assert.match(fetched.url, /\/pub\/[0-9a-f]{64}\/[A-Za-z0-9._-]+$/);
   }
   assert.equal(f.tunnels.stopped, f.tunnels.opened, 'tunnel stopped after the upload');
-  for (const r of f.graph.requests) assert.equal(r.auth, `Bearer ${f.token}`, 'token in the header, never in the URL');
-  for (const r of f.graph.requests) assert.ok(r.path.startsWith('/v27.0/'), r.path);
+  for (const r of f.graph.requests) {
+    const up = r.path.startsWith('/ig-api-upload/');
+    assert.equal(r.auth, `${up ? 'OAuth' : 'Bearer'} ${f.token}`, 'token in the header, never in the URL');
+    assert.ok(r.path.startsWith(up ? '/ig-api-upload/v27.0/' : '/v27.0/'), r.path);
+  }
+}
+
+// Unified login: the video went by resumable upload in one request, all bytes, no public URL.
+function assertUploaded(f: IgFixture, container: string): void {
+  const ups = f.graph.ruploads.filter((u) => u.id === container);
+  assert.equal(ups.length, 1);
+  assert.deepEqual([ups[0].offset, ups[0].size, ups[0].received], [0, 'converted'.length, 'converted'.length]);
+  assert.ok(!f.graph.fetched.some((x) => x.url.endsWith('.mp4')), 'no video fetched through the tunnel');
 }
 
 // The container ID column at the moment of each Graph request.
@@ -71,25 +82,38 @@ for (const kind of ['instagram', 'unified'] as IgKind[]) {
     assert.equal(seen.at(-1)!.container, 'c1', 'container saved before media_publish');
   });
 
-  test(`${kind}: reel: REELS with video_url, share_to_feed and thumb_offset`, async (t) => {
+  const up = kind === 'unified';
+  test(`${kind}: reel: REELS with ${up ? 'resumable upload, no tunnel' : 'video_url'}, share_to_feed and thumb_offset`, async (t) => {
     const f = await igFixture(t, { [B]: GROUPS[B] }, kind);
     await f.post(B);
     assertPublished(f, B);
     const [c] = creates(f);
     assert.equal(c.params.media_type, 'REELS');
-    assert.match(c.params.video_url, /\/r\.ig\.mp4$/);
+    if (up) {
+      assert.equal(c.params.upload_type, 'resumable');
+      assert.equal(c.params.video_url, undefined);
+      assertUploaded(f, 'c1');
+      assert.equal(f.tunnels.opened, 0, 'no tunnel for a video with a Unified login token');
+    } else {
+      assert.match(c.params.video_url, /\/r\.ig\.mp4$/);
+      assert.equal(f.graph.ruploads.length, 0);
+    }
     assert.equal(c.params.share_to_feed, 'false');
     assert.equal(c.params.thumb_offset, '1500');
     assert.equal(c.params.caption, 'reel #two');
   });
 
-  test(`${kind}: story: STORIES with video_url and no caption`, async (t) => {
+  test(`${kind}: story: STORIES with ${up ? 'resumable upload' : 'video_url'} and no caption`, async (t) => {
     const f = await igFixture(t, { [C]: GROUPS[C] }, kind);
     await f.post(C);
     assertPublished(f, C);
     const [c] = creates(f);
-    assert.deepEqual(Object.keys(c.params).sort(), ['media_type', 'video_url']);
+    assert.deepEqual(Object.keys(c.params).sort(), ['media_type', up ? 'upload_type' : 'video_url']);
     assert.equal(c.params.media_type, 'STORIES');
+    if (up) {
+      assertUploaded(f, 'c1');
+      assert.equal(f.tunnels.opened, 0);
+    }
   });
 
   test(`${kind}: carousel: 3 children (2 images, 1 video), then the parent; each ID saved before the next call`, async (t) => {
@@ -101,10 +125,16 @@ for (const kind of ['instagram', 'unified'] as IgKind[]) {
     assert.equal(c.length, 4);
     assert.deepEqual(c[0].params, { is_carousel_item: 'true', image_url: c[0].params.image_url });
     assert.equal(c[1].params.is_carousel_item, 'true');
-    assert.deepEqual({ ...c[2].params, video_url: '' }, { is_carousel_item: 'true', media_type: 'VIDEO', video_url: '' });
+    if (up) {
+      assert.deepEqual(c[2].params, { is_carousel_item: 'true', media_type: 'VIDEO', upload_type: 'resumable' });
+      assertUploaded(f, 'c3');
+    } else {
+      assert.deepEqual({ ...c[2].params, video_url: '' }, { is_carousel_item: 'true', media_type: 'VIDEO', video_url: '' });
+    }
     assert.deepEqual(c[3].params, { media_type: 'CAROUSEL', children: 'c1,c2,c3', caption: 'three' });
     assert.deepEqual(seen.map((s) => s.container), [null, 'children:c1', 'children:c1,c2', 'children:c1,c2,c3', 'c4']);
-    assert.equal(f.graph.fetched.length, 3);
+    assert.equal(f.graph.fetched.length, up ? 2 : 3, 'images always through the tunnel');
+    assert.equal(f.tunnels.opened, 1);
   });
 
   test(`${kind}: crash after media_publish, before record → next run finds the post; one media_publish in total`, async (t) => {

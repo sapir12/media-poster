@@ -330,7 +330,8 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
 4. **Pick**: first group in queue order with state = `pending` AND `paused` = 0 whose folder exists. None → mark slot used as `empty`; stop.
 5. **converting**: run ffmpeg for each item where `upload` ≠ `src` (§10).
 6. **uploading**:
-   - Instagram, any type: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
+   - Instagram images (any token) and videos with an Instagram login token: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
+   - Instagram videos with a Unified login token (reel, video story, carousel video child; §18): no tunnel. Create the container with `upload_type=resumable` (no `video_url`), save `container_id`, then `POST https://rupload.facebook.com/ig-api-upload/v27.0/<container-id>` with `Authorization: OAuth <token>`, `offset` (first byte sent) and `file_size` headers; body = the file from `offset` on, streamed from disk. Answer `{"success":true}`. Network error or 5xx: read `GET /<container-id>?fields=video_status` → `uploading_phase.bytes_transferred`, send the rest from there (max 3 tries); no number → counted error. The tunnel starts only when the post has an image.
    - Instagram carousel: one child container per item (`is_carousel_item=true`; video: `media_type=VIDEO`) → wait until every child is `FINISHED` (poll every 10 s, max 5 min) → parent container (`media_type=CAROUSEL`, `children=…`, `caption`). While only children exist, `container_id` = `children:<id>,<id>…` (saved after each child); recovery then restarts, so a child is never published alone.
    - Instagram image: `image_url` + `caption`. Reel: `media_type=REELS`, `video_url`, `caption`, `share_to_feed`, `thumb_offset` (ms).
    - Instagram story: `media_type=STORIES` + `image_url` or `video_url`; no caption.
@@ -342,7 +343,8 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
    - Remove the one-time public URLs.
 8. **published**: save `remote_id`, `url`, `published_at`; mark slot used; rename the folder (§3.2).
 9. **Error**: `attempts + 1`; < `retries` → `pending`; = `retries` → `failed`. `container_id` and `publish_sent_at` are cleared, so a retry starts a new container. The slot stays open; after `failed` it passes to the next group on the next run.
-   - **Not counted** (`Hold` in `platforms/platform.ts`): token/permission errors (`auth`) and rate or publishing limits (`rate`). The row goes back to `pending` with the error text, `attempts` unchanged, container cleared; the slot stays open. So an expired token never walks the queue into `failed`.
+   - **Not counted** (`Hold` in `platforms/platform.ts`): token/permission errors (`auth`), rate or publishing limits (`rate`), and tunnel failures (`tunnel`: "tunnel did not start", "cloudflared not found …"). The row goes back to `pending` with the error text, `attempts` unchanged, container cleared; the slot stays open. So an expired token or a broken tunnel never walks the queue into `failed`.
+   - **Tunnel back-off**: a `tunnel` hold writes `data/tunnel-backoff.json` (`failed_at`, `until` = +30 min, `reason`). Until then a run that picks a group whose upload needs the tunnel (`needsTunnel`: any image, or any video with an Instagram login token) does not start it: one `warn` event per queue per run "tunnel failed (<reason>); uploads that need it wait until <local time>; queue skipped", no state change, slot open, queue order kept (a later group does not jump ahead). Uploads that need no tunnel (Unified login videos) are not held. **Post now** ignores the back-off and tries once; a failure there sets a new 30 min. A successful start of an upload that needed the tunnel deletes the file.
    - `auth` also marks the profile's Instagram token invalid (`invalid_since` in `secrets.json`). While marked, `publish` skips that queue before recovery: one `warn` event per run ("Instagram token invalid — paste a new token in Accounts; queue skipped"), no state change, no Graph call; **Post now** is refused. Queue and Accounts pages show that line in red. Saving a new token, a successful **Test connection** or a successful refresh clears the mark.
    - YouTube `auth`: `invalid_grant` from the token endpoint, 401 after one fresh access token, 403 `insufficientPermissions`/`youtubeSignupRequired`. Marks the YouTube connection (`invalid_since`); same skip rule, text "YouTube sign-in expired — Connect again in Accounts". **Connect** again or a good **Test connection** clears it. `invalid_client` is an `auth` hold too, without the mark ("check them in Accounts").
    - YouTube `rate`: 403 `quotaExceeded`, `rateLimitExceeded`, `userRateLimitExceeded`, 429, 400 `uploadLimitExceeded` (channel daily limit).
@@ -355,6 +357,7 @@ Every state change and slot decision is a row in `event` (English text; the UI t
 
 - Both platforms: `publish_sent_at` is set before the publish call. With it set, recovery only asks `recover()`: published → record; anything else → error, and the retry uses a new container. Publish is never called twice for one container.
 - Instagram: `container_id` is saved before `media_publish`. Recovery reads the container `status_code`:
+  Resumable upload (Unified login videos): the container ID is saved before any byte is sent. A row left in `uploading` with an `IN_PROGRESS` single container: `GET /<id>?fields=video_status` → `uploading_phase.status` `complete` → `resume` (poll, publish); `bytes_transferred` given → send the rest to the same container from that offset, then `resume`; not given → `restart` ("Instagram upload state unknown", attempts + 1, new container). The old container is never published, so no second post. A carousel with a child upload cut stays `children:…` → restart (as below).
   `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media?fields=id,caption,timestamp,permalink` (stories: `/{ig-user-id}/stories`, which `/media` does not list; latest 25, same caption, timestamp ≥ `publish_sent_at` − 2 min, oldest match) → `published`; not found → the row stays, the next run asks again · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
   `media_publish` is never called twice for one container. The adapter reads the container status right before `media_publish`; `PUBLISHED` → look up the post instead. Network errors: one retry after 2 s for GET calls only; a POST (`media`, `media_publish`) is never repeated inside the adapter.
 - Instagram errors (both hosts, §14.1): codes 190 and 102 → "Instagram token invalid or expired — paste a new token in Accounts"; codes 3, 10 and 200–299 → "Instagram permission missing (…) — paste a new token in Accounts" (both `auth`, not counted). Codes 4, 9 (incl. 2207042 publishing limit), 17, 32, 341, 368, 613, 80002 → "Instagram rate limit (…)" (`rate`, not counted). `is_transient` or codes 1, 2, −1, −2 → "Instagram temporary error (…)" and all other errors: attempts + 1 (§9 step 9).
@@ -375,7 +378,7 @@ Every state change and slot decision is a row in `event` (English text; the UI t
 - `/pub` and the tunnel run inside the process that publishes (`publish`, or `serve` for **Post now**). They start with the first upload and stop when no entry is left. The `publish` command stops both before it exits. `serve` stops them on Ctrl+C.
 - `data/tunnel.pid` = `{ pid, port, owner }` of the running cloudflared; deleted when it stops. At the start of every `publish` run and of `serve`: if the file exists, its owner process is gone, the PID is alive and its command line is cloudflared with `--url http://127.0.0.1:<port>`, it is killed (event "stopped a cloudflared left running by an ended run"); then the file is deleted. Spawned with `windowsHide`.
 - Quick mode: if `pub_port` is taken (e.g. `serve` still holds an upload), a free port is used.
-- Code: `src/pub/server.ts` (/pub), `src/pub/tunnel.ts` (cloudflared), `src/pub/expose.ts` (start on demand, stop when empty).
+- Code: `src/pub/server.ts` (/pub), `src/pub/tunnel.ts` (cloudflared), `src/pub/ready.ts` (ready check), `src/pub/backoff.ts` (tunnel back-off), `src/pub/expose.ts` (start on demand, stop when empty).
 
 Tunnel modes (`settings.yaml`):
 
@@ -390,8 +393,21 @@ pub_port: 8421     # /pub, tunnel only
 
 | Mode | How | Needs |
 |---|---|---|
-| `quick` (default) | `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<pub_port>` starts when an Instagram upload starts, stops after `FINISHED`/`ERROR`. Random `*.trycloudflare.com` address each time, read from cloudflared's output; ready when `GET <address>/pub/health` answers 204. No address within 60 s → error "tunnel did not start". No program → "cloudflared not found — install it with: winget install Cloudflare.cloudflared". | `cloudflared` only. No Cloudflare account, no domain. |
+| `quick` (default) | `cloudflared tunnel --no-autoupdate --url http://127.0.0.1:<pub_port>` starts when an Instagram upload needs it, stops after `FINISHED`/`ERROR`. Random `*.trycloudflare.com` address each time, read from cloudflared's output. Ready check below. Not ready within `tunnel.ready_timeout_s` (default 90) from the start → error "tunnel did not start". No program → "cloudflared not found — install it with: winget install Cloudflare.cloudflared". Both are `tunnel` holds (§9 step 9). | `cloudflared` only. No Cloudflare account, no domain. |
 | `named` | Your own tunnel + domain, always on; base URL `https://<domain>`, nothing is started. Can also serve the UI remotely (login required; not built yet). | Cloudflare account + domain. |
+
+Quick tunnel ready check (`src/pub/ready.ts`). It never asks the system resolver about the tunnel host: Windows caches a "not found" for a name asked before its record exists, so a working tunnel can look dead for minutes. Seen on the owner's PC (Dec 2026, cloudflared 2026.7.2): the URL is printed after ~5 s, "Registered tunnel connection" after ~5.5 s; on some days new quick tunnels are never routed (no A record on the authoritative server, edge answers 530) while older ones work.
+
+1. Wait until cloudflared printed the `https://<name>.trycloudflare.com` URL **and** "Registered tunnel connection".
+2. Every 2 s, both checks in parallel:
+   - Edge: `GET /pub/health` over HTTPS to a Cloudflare edge IP (`api.trycloudflare.com` resolved through 1.1.1.1 / 8.8.8.8, cached per process) with SNI and `Host` = the tunnel host → 204.
+   - DNS: the tunnel host's A record on trycloudflare.com's authoritative name server (its NS and that server's IP looked up through 1.1.1.1 / 8.8.8.8, cached; lookup fails → ask 1.1.1.1). Found = Meta's resolvers will find it too.
+3. Ready when both pass in one round. Timeout as above.
+
+```yaml
+tunnel:
+  ready_timeout_s: 90   # quick only; 10–600
+```
 
 ## 10. Fit rule (crop or pad)
 
@@ -682,7 +698,7 @@ media-poster/              ← repo root
     platforms/
       platform.ts         interface below
       graph.ts            Graph client for graph.instagram.com and graph.facebook.com (host per token kind), error mapping
-      instagram.ts        adapter; igMedia.ts: container params, post lookup
+      instagram.ts        adapter; igMedia.ts: container params, post lookup; rupload.ts: resumable video upload
       igAccount.ts        token kind detection (/me, assigned_instagram_accounts), content_publishing_limit, refresh_access_token
       refresh.ts          refresh-tokens
       google.ts           OAuth (PKCE, code exchange, refresh), authorized calls, error mapping, channels/playlistItems
@@ -692,7 +708,7 @@ media-poster/              ← repo root
     media/                ffprobe, fit rule, ffmpeg commands
     shared/               pure code used by Node and the browser (/shared/*.ts): limits, text rules, fit math, §5.1 rules, wizard draft
     store/                SQLite
-    pub/                  /pub server, tunnel (cloudflared), start/stop on demand
+    pub/                  /pub server, tunnel (cloudflared), ready check, back-off, start/stop on demand
     web/                  server, pages, wizard, accounts, /oauth; firstRun.ts (first-run form), versionApi.ts (§19.2), client/screens/setup.ts (§14.3)
   tests/
   scripts/
@@ -733,6 +749,8 @@ interface PlatformAdapter {
 | convert | real ffmpeg on tiny generated media → target size; skipped when up to date |
 | folder names | names → valid? + group ID + prefix |
 | text limits | Hebrew/Arabic/English strings → counts, bytes |
+| tunnel | fake cloudflared output (URL, "Registered tunnel connection", silence), fake ready checks, local UDP DNS server → ready / "tunnel did not start"; tunnel hold + back-off over runs, Post now during it |
+| resumable upload | fake rupload on the fake graph.facebook.com: one request, cut mid-way (resume from `bytes_transferred`), crash after the container ID with 0 or some bytes held, no `video_status` → restart; one publish each |
 
 Before go-live: **Test connection** per account; `publish --dry-run`.
 
@@ -782,7 +800,7 @@ Checked in step 5 (15 Dec 2026), from Google's docs:
 - [ ] Not stated for loopback: whether a path (`/oauth/google/callback`) is accepted. First live test; if Google refuses it, use the root path with the same state rule.
 - [x] Refresh token expiry ([OAuth 2.0 overview](https://developers.google.com/identity/protocols/oauth2)): external + **Testing** → 7 days; otherwise until revoked, unused 6 months, or past 100 tokens per account per client.
 - [x] Shorts ([YouTube Help](https://support.google.com/youtube/answer/15424877)): square or vertical, up to 3 minutes (uploads after 15 Oct 2024). No API field.
-- [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test.
+- [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test. Since 16 Dec 2026 the tunnel counts as ready only when trycloudflare.com's authoritative server has the A record (§9.2), so Meta can resolve it.
 - [ ] Meta dashboard **Generate token** (Instagram Login, tester account; older apps only) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
 Checked in step 6 (16 Dec 2026):
 
@@ -817,6 +835,15 @@ Checked 16 Dec 2026 (Instagram API with Unified login; overview and authenticati
 - [ ] Get started lists an HTTPS webhook endpoint as a prerequisite; this app uses no webhooks. Whether **Generate token** works without one: first live setup.
 - [ ] Code 100 subcode 33 ("object does not exist or missing permissions"), likely when an account is no longer shared with the system user, stays a counted error: Meta also uses it for unknown container IDs.
 - [ ] Publish limit: `content_publishing_limit` page says 50 per 24 h, the content publishing page says 100. Read at runtime either way.
+
+Checked 16 Dec 2026 (resumable video upload to Instagram containers; the pages show no update date):
+
+- [x] Unified login (`graph.facebook.com`): the [content publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing) host table lists `graph.facebook.com` + `rupload.facebook.com` "(For resumable video uploads)" for Unified login and Facebook login. Flow ([resumable uploads](https://developers.facebook.com/documentation/instagram-platform/content-publishing/resumable-uploads), [IG User media](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media)): `POST /<ig-id>/media` with `upload_type=resumable` (no `video_url`) → container ID; `POST https://rupload.facebook.com/ig-api-upload/<version>/<container-id>` (example `v27.0`) with `Authorization: OAuth <token>`, `offset` ("the first byte being upload, generally 0"), `file_size` (bytes), body = the file → `{"success":true,"message":"Upload successful."}`; failure → `debug_info` (`retriable`, `type`, `message`). Then status poll and `media_publish` as usual. Used for these media types.
+- [x] Media types with `upload_type=resumable` (IG User media examples): `REELS`, `STORIES` (video), `VIDEO` with `is_carousel_item=true`. "All media_type shares the same flow to upload the video." Images: no (`image_url` only) → images always use the tunnel.
+- [x] Interrupted upload ([resumable uploads](https://developers.facebook.com/documentation/instagram-platform/content-publishing/resumable-uploads)): `GET /<container-id>?fields=id,status,status_code,video_status` → `video_status.uploading_phase` (`status`, `bytes_transferred`); the example resumes "with offset=" that number. No status call on the rupload host.
+- [x] Instagram login (`graph.instagram.com`): **not confirmed**. The host table lists only `graph.instagram.com` for Instagram login, and the content publishing page says `upload_type=resumable` is "Only for apps that have implemented Facebook Login for Business". So Instagram login tokens keep `video_url` through the tunnel.
+- [ ] Not stated: the value of `uploading_phase.status` once all bytes are in (we take `complete`, or `bytes_transferred` ≥ file size); whether `file_size` must be the whole file when `offset` > 0 (we send the whole size); whether the Unified login (system-user) token is accepted with `OAuth` on rupload (the docs say "the same one used in other steps"). First live test.
+- [ ] `video_status` is not in the [IG Container](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-container) field list (only in the resumable uploads guide). If Meta does not return it, recovery restarts with a new container (counted).
 
 ## 19. Install and share
 

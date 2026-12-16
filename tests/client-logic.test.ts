@@ -16,6 +16,13 @@ test('known messages translate; unknown stay as stored', () => {
   assert.equal(translateMessage('en', OFF_REASONS.notConnected), 'not connected');
 });
 
+test('tunnel hold and back-off messages translate, nested parts too', () => {
+  const wait = 'tunnel failed (tunnel did not start); uploads that need it wait until 2026-12-16 14:30; queue skipped';
+  assert.equal(translateMessage('he', wait), 'המנהרה נכשלה (המנהרה לא עלתה); העלאות שצריכות אותה ממתינות עד 2026-12-16 14:30; התור דולג');
+  assert.equal(translateMessage('he', 'error, not counted as an attempt: tunnel did not start'), 'שגיאה, לא נספרת כניסיון: המנהרה לא עלתה');
+  assert.equal(translateMessage('he', 'error on attempt 1 of 3: upload lost: Instagram upload state unknown').includes('מצב ההעלאה ל-Instagram לא ידוע'), true);
+});
+
 test('every plan off reason has a translation', () => {
   for (const reason of Object.values(OFF_REASONS)) {
     assert.notEqual(translateMessage('he', reason), reason, reason);

@@ -1,16 +1,25 @@
-// Instagram adapter (DESIGN §9, §9.1, §15): containers from one-time /pub URLs, poll, publish once, recover.
-import { existsSync } from 'node:fs';
+// Instagram adapter (DESIGN §9, §9.1, §15): containers from one-time /pub URLs (images; videos with Instagram
+// login tokens) or by resumable upload (videos with Unified login tokens), poll, publish once, recover.
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Exposer, PublicFiles } from '../pub/expose.ts';
 import { Graph, INVALID_TEXT, type GraphOptions, type Params } from './graph.ts';
 import { childParams, findPost, isImage, parentParams, singleParams, type IgMedia } from './igMedia.ts';
-import type { Job, PlatformAdapter, PollResult, RecoverResult } from './platform.ts';
+import type { Config, Job, PlatformAdapter, PollResult, RecoverResult } from './platform.ts';
+import { rupload, RuploadError } from './rupload.ts';
 
 type StatusCode = 'IN_PROGRESS' | 'FINISHED' | 'PUBLISHED' | 'ERROR' | 'EXPIRED';
 
 // Carousel children are saved as "children:<id>,<id>" until the parent exists; recovery then restarts.
 const CHILDREN = 'children:';
 const DAY_MS = 24 * 3_600_000;
+const UPLOAD_TRIES = 3;
+
+interface UploadState {
+  // uploading_phase of the container's video_status; null = not given.
+  bytes: number | null;
+  complete: boolean;
+}
 
 export interface InstagramOptions {
   graph: GraphOptions;
@@ -23,6 +32,10 @@ export interface InstagramOptions {
   now?: () => Date;
   // Set when the saved token is marked invalid: the queue is skipped.
   invalidSince?: string | null;
+  // true (Unified login tokens, graph.facebook.com): videos go by resumable upload to rupload, not by the tunnel.
+  resumable?: boolean;
+  // rupload.facebook.com (tests: a local fake).
+  ruploadBase?: string;
 }
 
 export class InstagramAdapter implements PlatformAdapter {
@@ -37,6 +50,15 @@ export class InstagramAdapter implements PlatformAdapter {
 
   blocked(): string | null {
     return this.o.invalidSince ? INVALID_TEXT : null;
+  }
+
+  // Videos by resumable upload (Unified login); images always by a public URL.
+  private byUpload(upload: string): boolean {
+    return this.o.resumable === true && !isImage(upload);
+  }
+
+  needsTunnel(config: Config): boolean {
+    return config.items.some((it) => !this.byUpload(it.upload));
   }
 
   private sleep(ms: number): Promise<void> {
@@ -69,18 +91,54 @@ export class InstagramAdapter implements PlatformAdapter {
     }
   }
 
-  private async containers(job: Job, urls: string[], save: (id: string) => void): Promise<string> {
+  private async uploadState(id: string): Promise<UploadState> {
+    type Phase = { status?: string; bytes_transferred?: number | string };
+    const r = await this.graph.get<{ video_status?: { uploading_phase?: Phase } }>(id, { fields: 'video_status' });
+    const phase = r.video_status?.uploading_phase;
+    const n = Number(phase?.bytes_transferred);
+    return { bytes: phase && Number.isFinite(n) ? n : null, complete: phase?.status === 'complete' };
+  }
+
+  // Sends the bytes Meta does not hold yet. A network error or 5xx: read bytes_transferred, go on from there
+  // (max 3 tries). Unknown offset → the error stands.
+  private async sendBytes(id: string, file: string, from: number): Promise<void> {
+    const size = statSync(file).size;
+    let offset = from;
+    for (let i = 1; ; i++) {
+      if (offset >= size) return;
+      try {
+        await rupload({ base: this.o.ruploadBase, token: this.o.graph.token, containerId: id, file, offset, size });
+        return;
+      } catch (e) {
+        if (!(e instanceof RuploadError) || !e.retryable || i >= UPLOAD_TRIES) throw e;
+        const st = await this.uploadState(id);
+        if (st.complete) return;
+        if (st.bytes === null) throw e;
+        offset = st.bytes;
+      }
+    }
+  }
+
+  // url null = resumable upload of `file` once the container exists.
+  private async item(params: Params, file: string | null, save: (id: string) => void): Promise<string> {
+    const id = await this.create(params);
+    save(id);
+    if (file) await this.sendBytes(id, file, 0);
+    return id;
+  }
+
+  private async containers(job: Job, files: string[], urls: (string | null)[], save: (id: string) => void): Promise<string> {
     const { config } = job;
     const uploads = config.items.map((it) => it.upload);
-    if (config.type !== 'carousel') {
-      const id = await this.create(singleParams(config, uploads[0], urls[0]));
-      save(id);
-      return id;
-    }
+    const fileOf = (i: number): string | null => (urls[i] === null ? files[i] : null);
+    if (config.type !== 'carousel') return this.item(singleParams(config, uploads[0], urls[0]), fileOf(0), save);
     const children: string[] = [];
     for (const [i, upload] of uploads.entries()) {
-      children.push(await this.create(childParams(upload, urls[i])));
-      save(CHILDREN + children.join(','));
+      // Saved before the bytes go, so a crash leaves "children:…" and recovery restarts.
+      await this.item(childParams(upload, urls[i]), fileOf(i), (c) => {
+        children.push(c);
+        save(CHILDREN + children.join(','));
+      });
     }
     for (const c of children) await this.waitFinished(c);
     const id = await this.create(parentParams(config, children));
@@ -95,13 +153,16 @@ export class InstagramAdapter implements PlatformAdapter {
       if (job.config.type === 'image' && !isImage(it.upload)) throw new Error(`Instagram takes JPEG images only: ${it.upload}`);
       return join(job.dir, it.upload);
     });
-    const pub = await this.o.exposer.expose(files);
+    const viaUrl = job.config.items.map((it) => !this.byUpload(it.upload));
+    const pub = viaUrl.some(Boolean) ? await this.o.exposer.expose(files.filter((_, i) => viaUrl[i])) : null;
+    let k = 0;
+    const urls = viaUrl.map((v) => (v ? pub!.urls[k++] : null));
     try {
-      const id = await this.containers(job, pub.urls, saveContainer);
-      this.exposed.set(id, pub);
+      const id = await this.containers(job, files, urls, saveContainer);
+      if (pub) this.exposed.set(id, pub);
       return id;
     } catch (e) {
-      await pub.release();
+      await pub?.release();
       throw e;
     }
   }
@@ -162,6 +223,21 @@ export class InstagramAdapter implements PlatformAdapter {
       return { kind: 'published', ...found };
     }
     if (s.code === 'ERROR' || s.code === 'EXPIRED') return { kind: 'restart', reason: `Instagram container ${s.code}: ${s.text || 'no details'}` };
+    if (s.code === 'IN_PROGRESS' && job.config.type !== 'carousel' && this.byUpload(job.config.items[0].upload)) {
+      return this.finishUpload(job, id);
+    }
+    return { kind: 'resume' };
+  }
+
+  // A resumable container whose upload may have stopped: video_status gives the bytes Meta holds; the rest is
+  // sent to the same container (never published, so no second post). Not given → restart with a new container.
+  private async finishUpload(job: Job, id: string): Promise<RecoverResult> {
+    const file = join(job.dir, job.config.items[0].upload);
+    if (!existsSync(file)) return { kind: 'restart', reason: `file missing: ${job.config.items[0].upload}` };
+    const st = await this.uploadState(id);
+    if (st.complete) return { kind: 'resume' };
+    if (st.bytes === null) return { kind: 'restart', reason: 'Instagram upload state unknown' };
+    await this.sendBytes(id, file, st.bytes);
     return { kind: 'resume' };
   }
 

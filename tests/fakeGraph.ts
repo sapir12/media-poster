@@ -1,5 +1,6 @@
 // A local stand-in for graph.instagram.com (host 'instagram', Instagram login tokens) or graph.facebook.com
 // (host 'facebook', Unified login system-user tokens). It fetches image_url / video_url like Meta does.
+// host 'facebook' also serves rupload (POST /ig-api-upload/<version>/<container-id>) for upload_type=resumable.
 // Each fake knows only its own tokens, so a token of the other kind gets 190 like on the real hosts.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -13,6 +14,18 @@ export interface Container {
   params: Record<string, string>;
   polls: number;
   published: boolean;
+  // upload_type=resumable: bytes received so far and the file_size sent with them (null = none yet).
+  resumable: boolean;
+  bytes: number;
+  size: number | null;
+}
+
+export interface Rupload {
+  id: string;
+  auth: string | null;
+  offset: number;
+  size: number;
+  received: number;
 }
 
 export interface Media {
@@ -51,6 +64,7 @@ export interface FakeGraph {
   media: Media[];
   stories: Media[];
   fetched: { url: string; status: number; bytes: number }[];
+  ruploads: Rupload[];
   publishCalls: number;
   opts: {
     pollsUntilFinished: number;
@@ -63,6 +77,10 @@ export interface FakeGraph {
     refreshFail: Set<string>;
     // facebook: accounts per page of assigned_instagram_accounts.
     pageSize: number;
+    // rupload: cut the connection after this many bytes of the next upload request (0 = never).
+    ruploadDropAfter: number;
+    // GET container: leave video_status out.
+    noVideoStatus: boolean;
   };
   onRequest: (r: Request) => void;
   close(): Promise<void>;
@@ -105,10 +123,11 @@ export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
     media: [],
     stories: [],
     fetched: [],
+    ruploads: [],
     publishCalls: 0,
     opts: {
       pollsUntilFinished: 1, finalStatus: 'FINISHED', statusText: '', quotaUsage: 3, quotaTotal: 100,
-      errors: [], dropAfterPublish: 0, refreshFail: new Set(), pageSize: 25,
+      errors: [], dropAfterPublish: 0, refreshFail: new Set(), pageSize: 25, ruploadDropAfter: 0, noVideoStatus: false,
     },
     onRequest: () => undefined,
     close: async () => undefined,
@@ -117,6 +136,7 @@ export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
 
   const status = (c: Container, count: boolean): Status => {
     if (c.published) return 'PUBLISHED';
+    if (c.resumable && (c.size === null || c.bytes < c.size)) return 'IN_PROGRESS';
     if (count) c.polls++;
     return c.polls > g.opts.pollsUntilFinished ? g.opts.finalStatus : 'IN_PROGRESS';
   };
@@ -172,6 +192,9 @@ export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
       return { data: [{ quota_usage: g.opts.quotaUsage, config: { quota_total: g.opts.quotaTotal, quota_duration: 86400 } }] };
     }
     if (req.method === 'POST' && uid && edge![2] === 'media') {
+      const resumable = req.params.upload_type === 'resumable';
+      if (resumable && host !== 'facebook') return { error: { code: 100, message: '(#100) Invalid parameter upload_type' } };
+      if (resumable && req.params.video_url) return { error: { code: 100, message: '(#100) video_url and upload_type both set' } };
       const url = req.params.image_url ?? req.params.video_url;
       if (url && !(await fetchMedia(url))) return { error: { code: 9004, error_subcode: 2207052, message: 'Media download has failed.' } };
       if (req.params.media_type === 'CAROUSEL') {
@@ -181,7 +204,7 @@ export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
         }
       }
       const id = `c${next++}`;
-      g.containers.set(id, { id, account: uid, params: req.params, polls: 0, published: false });
+      g.containers.set(id, { id, account: uid, params: req.params, polls: 0, published: false, resumable, bytes: 0, size: null });
       return { id };
     }
     if (req.method === 'POST' && uid && edge![2] === 'media_publish') {
@@ -206,16 +229,67 @@ export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
     }
     if (req.method === 'GET' && g.containers.has(p)) {
       const c = g.containers.get(p)!;
-      return { id: c.id, status_code: status(c, true), status: g.opts.statusText };
+      const fields = (req.params.fields ?? 'status_code,status').split(',');
+      const out: Record<string, unknown> = { id: c.id };
+      if (fields.includes('status_code')) out.status_code = status(c, true);
+      if (fields.includes('status')) out.status = g.opts.statusText;
+      if (fields.includes('video_status') && c.resumable && !g.opts.noVideoStatus) {
+        const done = c.size !== null && c.bytes >= c.size;
+        out.video_status = { uploading_phase: { status: done ? 'complete' : 'in_progress', bytes_transferred: c.bytes } };
+      }
+      return out;
     }
     const m = [...g.media, ...g.stories].find((x) => x.id === p);
     if (req.method === 'GET' && m) return { id: m.id, permalink: m.permalink };
     return { error: { code: 100, message: `Unsupported request ${req.method} ${p}` } };
   }
 
+  // rupload.facebook.com: Authorization: OAuth <token>, offset = bytes the container already holds, file_size.
+  async function ruploadRoute(raw: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const auth = raw.headers.authorization ?? null;
+    const offset = Number(raw.headers.offset);
+    const size = Number(raw.headers.file_size);
+    const id = /^\/ig-api-upload\/([^/]+)\/([^/]+)$/.exec(path);
+    const c = id && id[1] === GRAPH_VERSION ? g.containers.get(id[2]) : undefined;
+    const rec: Rupload = { id: id?.[2] ?? '', auth, offset, size, received: 0 };
+    g.ruploads.push(rec);
+    g.requests.push({ method: 'POST', path, params: {}, auth });
+    const fail = (status: number, message: string) => {
+      raw.resume();
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ debug_info: { retriable: false, type: 'ProcessingFailedError', message } }));
+    };
+    const token = /^OAuth (.+)$/.exec(auth ?? '')?.[1] ?? '';
+    if (host !== 'facebook' || !g.tokens.has(token)) return fail(400, 'Request processing failed: unauthorized user request');
+    if (!c || !c.resumable) return fail(400, 'Request processing failed: no resumable container');
+    if (!Number.isFinite(size) || size <= 0 || offset !== c.bytes) return fail(400, `Request processing failed: offset ${offset}, holds ${c.bytes}`);
+    c.size = size;
+    const drop = g.opts.ruploadDropAfter;
+    g.opts.ruploadDropAfter = 0;
+    await new Promise<void>((resolve) => {
+      raw.on('data', (chunk: Buffer) => {
+        let n = chunk.length;
+        if (drop > 0 && rec.received + n > drop) n = drop - rec.received;
+        rec.received += n;
+        c.bytes += n;
+        if (drop > 0 && rec.received >= drop) {
+          raw.destroy();
+          res.destroy();
+          resolve();
+        }
+      });
+      raw.on('end', () => resolve());
+      raw.on('close', () => resolve());
+    });
+    if (res.destroyed) return;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: true, message: 'Upload successful.' }));
+  }
+
   const server = createServer((raw, res) => {
     void (async () => {
       const url = new URL(raw.url ?? '/', 'http://x');
+      if (url.pathname.startsWith('/ig-api-upload/')) return ruploadRoute(raw, res, url.pathname);
       const params = Object.fromEntries(url.searchParams) as Record<string, string>;
       if (raw.method === 'POST') Object.assign(params, Object.fromEntries(new URLSearchParams(await read(raw))));
       const header = raw.headers.authorization ?? null;

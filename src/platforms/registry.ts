@@ -26,6 +26,8 @@ export interface RegistryOptions {
   store?: Store | null;
   tz?: string;
   now?: () => Date;
+  // rupload.facebook.com for resumable Instagram video uploads (tests: a local fake).
+  ruploadBase?: string;
   // YouTube upload chunk size (tests: 256 KiB).
   ytChunkBytes?: number;
 }
@@ -64,9 +66,10 @@ export function registry(settings: Settings, o: RegistryOptions = {}): Registry 
     if (platform === 'youtube') return youtubeAdapter(settings, profile, o);
     const secret = igSecret(settings.paths.data, profile);
     if (!secret) return null;
+    const kind = igKind(secret);
     return new InstagramAdapter({
       graph: {
-        token: secret.token, base: graphBaseOf(igKind(secret), o.graphBases), sleep: o.sleep,
+        token: secret.token, base: graphBaseOf(kind, o.graphBases), sleep: o.sleep,
         onAuth: () => { setIgInvalid(settings.paths.data, profile, new Date(), o.warn); },
       },
       userId: secret.user_id,
@@ -74,6 +77,9 @@ export function registry(settings: Settings, o: RegistryOptions = {}): Registry 
       exposer: o.exposer ?? processExposer(settings),
       sleep: o.sleep,
       childPollMs: o.childPollMs,
+      // Meta documents resumable upload for Unified (and Facebook) login only (DESIGN §18).
+      resumable: kind === 'unified',
+      ruploadBase: o.ruploadBase,
     });
   };
 }

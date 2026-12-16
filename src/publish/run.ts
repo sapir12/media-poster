@@ -1,6 +1,7 @@
 // One publish run (DESIGN §9): per profile, per platform: recover → slot → limits → pick → post.
 import { existsSync } from 'node:fs';
 import { Abort } from '../platforms/platform.ts';
+import { activeBackoff } from '../pub/backoff.ts';
 import { change, slotHistory, useSlot } from '../store/posts.ts';
 import { PLATFORMS, type Platform, type PostRow } from '../store/store.ts';
 import { log, STALE_MS, type Deps, type Queue } from './deps.ts';
@@ -132,7 +133,23 @@ async function runQueue(d: Deps, q: Queue): Promise<void> {
     if (useSlot(d.store, q.profile, q.platform, view.due, null, 'empty')) log(d, qkey, 'info', `slot ${when} used: queue empty`);
     return;
   }
+  if (tunnelWait(d, q, row, qkey)) return;
   await post(d, q, row, view.due);
+}
+
+// Tunnel back-off: the group waits (queue order kept, slot open); one warn event per queue per run.
+function tunnelWait(d: Deps, q: Queue, row: PostRow, qkey: { profile: string; platform: Platform }): boolean {
+  const b = activeBackoff(d.settings.paths.data, d.now());
+  if (!b || !q.adapter.needsTunnel) return false;
+  let needs: boolean;
+  try {
+    needs = q.adapter.needsTunnel(jobFor(q, row).job.config);
+  } catch {
+    return false;
+  }
+  if (!needs) return false;
+  log(d, qkey, 'warn', `tunnel failed (${b.reason}); uploads that need it wait until ${localText(b.until, d.tz)}; queue skipped`);
+  return true;
 }
 
 function renames(d: Deps, p: ProfileInfo): void {

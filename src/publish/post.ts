@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configPath } from '../plan/plan.ts';
+import { clearBackoff, setBackoff } from '../pub/backoff.ts';
 import { Abort, holdOf, type Config, type Job, type PollResult, type Published } from '../platforms/platform.ts';
 import { change, slotHistory, useSlot, type RowFields } from '../store/posts.ts';
 import type { Level, PostKey, PostRow, State } from '../store/store.ts';
@@ -61,9 +62,12 @@ export function fail(d: Deps, key: PostKey, from: State, attempts: number, messa
   log(d, key, 'info', failed ? `slot ${when} passes to the next group` : `slot ${when} stays open; the next run tries again`);
 }
 
-// Auth and rate-limit errors: back to pending with attempts unchanged; the slot stays open (DESIGN §9 step 9).
+// Auth, rate-limit and tunnel errors: back to pending with attempts unchanged; the slot stays open (DESIGN §9 step 9).
+// A tunnel error also starts the tunnel back-off.
 export function failOrHold(d: Deps, key: PostKey, from: State, attempts: number, e: unknown, slot: string | null): void {
-  if (!holdOf(e)) return fail(d, key, from, attempts, text(e), slot);
+  const hold = holdOf(e);
+  if (!hold) return fail(d, key, from, attempts, text(e), slot);
+  if (hold === 'tunnel') setBackoff(d.settings.paths.data, d.now(), text(e));
   const fields: RowFields = { state: 'pending', error: text(e), container_id: null, publish_sent_at: null };
   if (!move(d, key, from, fields, 'error', `error, not counted as an attempt: ${text(e)}`) || !slot) return;
   log(d, key, 'info', `slot ${localText(slot, d.tz)} stays open; the next run tries again`);
@@ -141,6 +145,7 @@ export async function post(d: Deps, q: Queue, row: PostRow, slot: string | null)
     state = 'uploading';
     d.onStep?.('uploading', key);
     const id = await q.adapter.start(job, (cid) => { move(d, key, 'uploading', { container_id: cid }); });
+    if (q.adapter.needsTunnel?.(job.config)) clearBackoff(d.settings.paths.data);
     if (!move(d, key, 'uploading', { state: 'processing', container_id: id }, 'info', 'processing')) return;
     state = 'processing';
     job.containerId = id;
