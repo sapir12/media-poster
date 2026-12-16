@@ -6,7 +6,8 @@ import { PLATFORMS, type Platform, type PostKey, type PostRow, type State, type 
 import type { Probe } from '../media/probe.ts';
 import { buildGroup, type Outcome } from './build.ts';
 import { canonicalJson } from './canonical.ts';
-import { inputHash, type FileStat } from './hash.ts';
+import { IG_DIRECT, inputHash, type FileStat } from './hash.ts';
+import { igDirectUpload } from '../config/secrets.ts';
 import { moveLooseFiles } from './loose.ts';
 import { parseGroupName, type GroupName } from './names.ts';
 import { naturalCompare } from './natural.ts';
@@ -16,6 +17,8 @@ export interface PlanContext {
   settingsBytes: Buffer;
   store: Store;
   probe: Probe;
+  // Whether a profile's Instagram token uploads video straight to Meta (Unified login). Default: read secrets.json.
+  igDirect?: (profile: string) => boolean;
 }
 
 export interface PlanLine {
@@ -29,6 +32,17 @@ export interface PlanLine {
 const FROZEN = new Set<State>(['converting', 'uploading', 'processing', 'published']);
 
 export const configPath = (dir: string, p: Platform): string => join(dir, '.out', `${p}.json`);
+
+// Seconds of the still video an image story goes out as (DESIGN §10.1), from .out/instagram.json; else null.
+export function storyVideoSeconds(dir: string): number | null {
+  try {
+    const c = JSON.parse(readFileSync(configPath(dir, 'instagram'), 'utf8')) as { items?: { from_image?: boolean; seconds?: number }[] };
+    const it = c.items?.find((x) => x.from_image === true);
+    return it && typeof it.seconds === 'number' ? it.seconds : null;
+  } catch {
+    return null;
+  }
+}
 
 function readHash(file: string): string | null {
   try {
@@ -96,7 +110,8 @@ async function planGroup(
   const files = listFiles(dir);
   const readmePath = join(dir, 'README.md');
   const readme = existsSync(readmePath) ? readFileSync(readmePath) : null;
-  const hash = inputHash(readme, files, profileBytes, ctx.settingsBytes);
+  const igDirect = (ctx.igDirect ?? ((p) => igDirectUpload(ctx.settings.paths.data, p)))(profileId);
+  const hash = inputHash(readme, files, profileBytes, ctx.settingsBytes, igDirect ? IG_DIRECT : '');
   const rows = ctx.store.listPosts(profileId, name.id);
   if (upToDate(dir, hash, rows)) {
     return PLATFORMS.map((p) => {
@@ -105,7 +120,7 @@ async function planGroup(
     });
   }
   const outcomes = await buildGroup(
-    { profileId, profile, settings: ctx.settings, dir, name, readme, files, hash }, ctx.probe);
+    { profileId, profile, settings: ctx.settings, dir, name, readme, files, hash, igDirect }, ctx.probe);
   return PLATFORMS.map((p) => apply(ctx, dir, { profile: profileId, groupId: name.id, platform: p }, outcomes[p], hash));
 }
 

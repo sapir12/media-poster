@@ -4,7 +4,7 @@ import { clear, h } from '../dom.ts';
 import { t } from '../i18n.ts';
 import { button, confirmDialog, dialog, errorText, loading, toast } from '../ui.ts';
 import type { GroupFiles, LibraryGroup, LibraryProfile } from '../../types.ts';
-import { errorCell, stateCell } from './states.ts';
+import { errorCell, stateCell, storyVideoNote } from './states.ts';
 
 const groupPath = (profile: string, folder: string): string =>
   `/api/library/${encodeURIComponent(profile)}/${encodeURIComponent(folder)}`;
@@ -45,7 +45,7 @@ function editButton(profile: string, g: LibraryGroup): HTMLElement {
 function groupRow(profile: string, g: LibraryGroup, refresh: () => void): HTMLElement {
   const states = g.broken
     ? [h('td', { colspan: 2 }, errorCell(g.error))]
-    : [h('td', null, stateCell(g.platforms.instagram, g.offReasons.instagram)),
+    : [h('td', null, stateCell(g.platforms.instagram, g.offReasons.instagram), storyVideoNote(g.storyVideoSeconds)),
       h('td', null, stateCell(g.platforms.youtube, g.offReasons.youtube))];
   return h('tr', null,
     h('td', { class: 'folder-cell' }, folderEl(g.folder), !g.broken && g.error ? h('p', { class: 'state-error', dir: 'auto' }, g.error) : null),

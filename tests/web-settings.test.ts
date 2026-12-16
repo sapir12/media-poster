@@ -84,15 +84,19 @@ test('accounts save and new profile', async (t) => {
 test('global settings: language and fit threshold', async (t) => {
   const s = await start(t);
   write(join(s.home, 'settings.yaml'), '# keep\nfit_crop_max: 0.2\n');
-  assert.deepEqual((await s.api('GET', '/api/settings')).json, { language: 'en', fit_crop_max: 0.2 });
+  const story = { story_images_as_video: true, image_video_seconds: 6 };
+  assert.deepEqual((await s.api('GET', '/api/settings')).json, { language: 'en', fit_crop_max: 0.2, ...story });
 
   const res = await s.api('PUT', '/api/settings', { language: 'he', fit_crop_max: 0.3 });
-  assert.deepEqual(res.json, { language: 'he', fit_crop_max: 0.3 });
+  assert.deepEqual(res.json, { language: 'he', fit_crop_max: 0.3, ...story });
   assert.equal(readFileSync(join(s.home, 'settings.yaml'), 'utf8'), '# keep\nfit_crop_max: 0.3\nlanguage: he\n');
 
   const bad = await s.api('PUT', '/api/settings', { fit_crop_max: 2 });
   assert.equal(bad.status, 400);
   assert.equal(bad.json.field, 'fit_crop_max');
+  const badSecs = await s.api('PUT', '/api/settings', { image_video_seconds: 61 });
+  assert.equal(badSecs.status, 400);
+  assert.equal(badSecs.json.field, 'instagram.image_video_seconds');
 
   const page = await s.fetch('/', { headers: { Cookie: await s.login() } });
   assert.match(await page.text(), /<html lang="he" dir="rtl">/);

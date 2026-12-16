@@ -5,7 +5,8 @@ import { parseProfile, type Profile } from '../config/profile.ts';
 import { isMediaName } from '../media/kinds.ts';
 import { buildGroup, type Outcome } from '../plan/build.ts';
 import { canonicalJson } from '../plan/canonical.ts';
-import { inputHash, type FileStat } from '../plan/hash.ts';
+import { IG_DIRECT, inputHash, type FileStat } from '../plan/hash.ts';
+import { igDirectUpload } from '../config/secrets.ts';
 import { parseGroupName } from '../plan/names.ts';
 import { planProfile } from '../plan/plan.ts';
 import type { Facts, Platform } from '../shared/rules.ts';
@@ -67,9 +68,10 @@ export async function dryBuild(
 ): Promise<Record<Platform, ConfigPreview>> {
   const { settings, bytes } = ctx.load();
   const buf = Buffer.from(readme, 'utf8');
-  const hash = inputHash(buf, files, p.bytes, bytes);
+  const igDirect = igDirectUpload(settings.paths.data, p.id);
+  const hash = inputHash(buf, files, p.bytes, bytes, igDirect ? IG_DIRECT : '');
   const out = await buildGroup({
-    profileId: p.id, profile: p.profile, settings, dir, name: parseGroupName(folder), readme: buf, files, hash,
+    profileId: p.id, profile: p.profile, settings, dir, name: parseGroupName(folder), readme: buf, files, hash, igDirect,
   }, ctx.probe);
   return { instagram: preview(out.instagram), youtube: preview(out.youtube) };
 }

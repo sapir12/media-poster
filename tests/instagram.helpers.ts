@@ -49,10 +49,10 @@ export interface IgFixture {
 }
 
 export async function igFixture(
-  t: { after: (fn: () => Promise<void>) => void }, groups: Record<string, GroupSpec>, kind: IgKind = 'instagram',
+  t: { after: (fn: () => Promise<void>) => void }, groups: Record<string, GroupSpec>, kind: IgKind = 'instagram', settingsText = '',
 ): Promise<IgFixture> {
   const home = mkdtempSync(join(tmpdir(), 'media-poster-ig-'));
-  const settings = parseSettings('', home);
+  const settings = parseSettings(settingsText, home);
   const profileDir = join(settings.paths.media, 'cooking');
   write(join(profileDir, 'profile.yaml'), [
     'name: cooking', 'instagram:', `  account: "${USER}"`, '  slots: { every: 8h }', 'youtube:', '  channel: ""', '',
@@ -66,19 +66,20 @@ export async function igFixture(
     const readme = ['---', `media: [${Object.keys(g.files).join(', ')}]`, 'instagram:', ...g.instagram.map((l) => `  ${l}`), '---', ''];
     write(join(profileDir, id, 'README.md'), readme.join('\n'));
   }
-  const store = open(':memory:');
-  await planAll({ settings, settingsBytes: Buffer.alloc(0), store, probe: fakeProbe(table) });
   const clock = { t: local(2026, 12, 15, 18, 5) };
   const now = () => new Date(clock.t);
   const unified = kind === 'unified';
   const token = unified ? SU_TOKEN : TOKEN;
+  setIgSecret(settings.paths.data, 'cooking', unified
+    ? { token, kind, host: 'graph.facebook.com', user_id: USER, username: 'cook', client_business_id: BUSINESS, saved_at: now().toISOString(), expires_at: null }
+    : { token, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null });
+  // Planned with the token saved, as in real use: the token kind decides whether a story image becomes a video.
+  const store = open(':memory:');
+  await planAll({ settings, settingsBytes: Buffer.from(settingsText), store, probe: fakeProbe(table) });
   const graph = await startFakeGraph({
     token, userId: USER, username: 'cook', now, host: unified ? 'facebook' : 'instagram',
     accounts: unified ? [{ id: OTHER, username: 'travel' }, { id: USER, username: 'cook' }] : undefined, clientBusinessId: BUSINESS,
   });
-  setIgSecret(settings.paths.data, 'cooking', unified
-    ? { token, kind, host: 'graph.facebook.com', user_id: USER, username: 'cook', client_business_id: BUSINESS, saved_at: now().toISOString(), expires_at: null }
-    : { token, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null });
   const tunnels = { opened: 0, stopped: 0, fail: 0, failed: 0 };
   const exposer = createExposer({
     port: 0,

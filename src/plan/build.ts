@@ -30,6 +30,8 @@ export interface GroupInput {
   readme: Buffer | null;
   files: FileStat[];
   hash: string;
+  // The profile's Instagram token uploads video straight to Meta (Unified login, DESIGN §9 step 6).
+  igDirect?: boolean;
 }
 
 export const OFF_REASONS = {
@@ -104,6 +106,13 @@ function base(c: Ctx, platform: Platform, type: string, items: FitItem[]): Obj {
   return { version: 1, profile: c.profileId, group: c.name.id, platform, type, items, inputHash: c.hash };
 }
 
+// DESIGN §10.1: an image story goes out as a still video when the token uploads video directly (no tunnel) and
+// story_images_as_video is on (settings.yaml; README instagram.story_images_as_video overrides per group).
+function storyImageAsVideo(c: Ctx, b: Obj, type: string): boolean {
+  const on = bool(b, 'story_images_as_video', 'instagram', c.settings.instagram.story_images_as_video);
+  return on && c.igDirect === true && type === 'story' && c.infos.length === 1 && c.infos[0].kind === 'image';
+}
+
 function instagram(c: Ctx): Obj {
   const b = c.blocks.instagram as Obj;
   const P = 'instagram';
@@ -125,8 +134,10 @@ function instagram(c: Ctx): Obj {
   const target = type === 'reel' || type === 'story'
     ? verticalTarget()
     : imageTarget(first.width, first.height, c.settings.encode.image.max_width);
+  const asVideo = storyImageAsVideo(c, b, type);
   const items = c.media.map((src, i) =>
-    fitItem(src, c.infos[i], target, mode, c.settings.fit_crop_max, uploadPath(src, 'instagram', c.infos[i].kind)));
+    fitItem(src, c.infos[i], target, mode, c.settings.fit_crop_max, uploadPath(src, 'instagram', asVideo ? 'video' : c.infos[i].kind)));
+  if (asVideo) Object.assign(items[0], { kind: 'video', from_image: true, seconds: c.settings.instagram.image_video_seconds });
   checkUploads(items);
   const config: Obj = { ...base(c, 'instagram', type, items), caption };
   if (type === 'reel') {

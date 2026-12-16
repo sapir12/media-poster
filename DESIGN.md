@@ -150,6 +150,7 @@ instagram:
   fit: auto                  # auto | crop | pad
   share_to_feed: true
   thumb_offset_ms: 0
+  # story_images_as_video: false   # image story only; overrides settings.yaml (§10.1)
 youtube:
   type: short                # short | video
   title: "יום בים"
@@ -187,6 +188,7 @@ youtube: off
 
 - YouTube has no API field for "Short". YouTube decides: vertical or square and ≤ 3 min = Short. `type: short` here means: fit to 9:16 and reject if > 3 min.
 - Instagram images must be JPEG. PNG, HEIC, WebP → converted to JPEG.
+- Image story with a Unified login token: posted as a short still video (§10.1), so no tunnel is needed.
 
 ### 5.2 Defaults when a field is missing
 
@@ -202,6 +204,7 @@ youtube: off
 | `share_to_feed` | `true` |
 | `thumb_offset_ms` | `0` |
 | `thumbnail`, `tags` | none |
+| `story_images_as_video` (Instagram) | `settings.yaml` `instagram.story_images_as_video` (default `true`, §10.1) |
 
 ## 6. Config `.out/<platform>.json`
 
@@ -330,7 +333,7 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
 4. **Pick**: first group in queue order with state = `pending` AND `paused` = 0 whose folder exists. None → mark slot used as `empty`; stop.
 5. **converting**: run ffmpeg for each item where `upload` ≠ `src` (§10).
 6. **uploading**:
-   - Instagram images (any token) and videos with an Instagram login token: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
+   - Instagram images (any token; except image stories sent as video, §10.1) and videos with an Instagram login token: register a one-time public URL `https://<tunnel-domain>/pub/<random 32 bytes>/<file>` → create a container with `image_url` or `video_url`. Save `container_id`.
    - Instagram videos with a Unified login token (reel, video story, carousel video child; §18): no tunnel. Create the container with `upload_type=resumable` (no `video_url`), save `container_id`, then `POST https://rupload.facebook.com/ig-api-upload/v27.0/<container-id>` with `Authorization: OAuth <token>`, `offset` (first byte sent) and `file_size` headers; body = the file from `offset` on, streamed from disk. Answer `{"success":true}`. Network error or 5xx: read `GET /<container-id>?fields=video_status` → `uploading_phase.bytes_transferred`, send the rest from there (max 3 tries); no number → counted error. The tunnel starts only when the post has an image.
    - Instagram carousel: one child container per item (`is_carousel_item=true`; video: `media_type=VIDEO`) → wait until every child is `FINISHED` (poll every 10 s, max 5 min) → parent container (`media_type=CAROUSEL`, `children=…`, `caption`). While only children exist, `container_id` = `children:<id>,<id>…` (saved after each child); recovery then restarts, so a child is never published alone.
    - Instagram image: `image_url` + `caption`. Reel: `media_type=REELS`, `video_url`, `caption`, `share_to_feed`, `thumb_offset` (ms).
@@ -344,7 +347,7 @@ For each profile: rename folders whose prefix is behind (§3.2). Then for each p
 8. **published**: save `remote_id`, `url`, `published_at`; mark slot used; rename the folder (§3.2).
 9. **Error**: `attempts + 1`; < `retries` → `pending`; = `retries` → `failed`. `container_id` and `publish_sent_at` are cleared, so a retry starts a new container. The slot stays open; after `failed` it passes to the next group on the next run.
    - **Not counted** (`Hold` in `platforms/platform.ts`): token/permission errors (`auth`), rate or publishing limits (`rate`), and tunnel failures (`tunnel`: "tunnel did not start", "cloudflared not found …"). The row goes back to `pending` with the error text, `attempts` unchanged, container cleared; the slot stays open. So an expired token or a broken tunnel never walks the queue into `failed`.
-   - **Tunnel back-off**: a `tunnel` hold writes `data/tunnel-backoff.json` (`failed_at`, `until` = +30 min, `reason`). Until then a run that picks a group whose upload needs the tunnel (`needsTunnel`: any image, or any video with an Instagram login token) does not start it: one `warn` event per queue per run "tunnel failed (<reason>); uploads that need it wait until <local time>; queue skipped", no state change, slot open, queue order kept (a later group does not jump ahead). Uploads that need no tunnel (Unified login videos) are not held. **Post now** ignores the back-off and tries once; a failure there sets a new 30 min. A successful start of an upload that needed the tunnel deletes the file.
+   - **Tunnel back-off**: a `tunnel` hold writes `data/tunnel-backoff.json` (`failed_at`, `until` = +30 min, `reason`). Until then a run that picks a group whose upload needs the tunnel (`needsTunnel`: any image upload (`.jpg`), or any video with an Instagram login token; an image story converted to `.ig.mp4` with a Unified login token does not need it) does not start it: one `warn` event per queue per run "tunnel failed (<reason>); uploads that need it wait until <local time>; queue skipped", no state change, slot open, queue order kept (a later group does not jump ahead). Uploads that need no tunnel (Unified login videos) are not held. **Post now** ignores the back-off and tries once; a failure there sets a new 30 min. A successful start of an upload that needed the tunnel deletes the file.
    - `auth` also marks the profile's Instagram token invalid (`invalid_since` in `secrets.json`). While marked, `publish` skips that queue before recovery: one `warn` event per run ("Instagram token invalid — paste a new token in Accounts; queue skipped"), no state change, no Graph call; **Post now** is refused. Queue and Accounts pages show that line in red. Saving a new token, a successful **Test connection** or a successful refresh clears the mark.
    - YouTube `auth`: `invalid_grant` from the token endpoint, 401 after one fresh access token, 403 `insufficientPermissions`/`youtubeSignupRequired`. Marks the YouTube connection (`invalid_since`); same skip rule, text "YouTube sign-in expired — Connect again in Accounts". **Connect** again or a good **Test connection** clears it. `invalid_client` is an `auth` hold too, without the mark ("check them in Accounts").
    - YouTube `rate`: 403 `quotaExceeded`, `rateLimitExceeded`, `userRateLimitExceeded`, 429, 400 `uploadLimitExceeded` (channel daily limit).
@@ -448,6 +451,23 @@ encode:
 - A video longer than the platform allows → `invalid`. Never trimmed.
 - Instagram: every video is converted to this profile (MP4, H.264, AAC). `.mkv`, `.avi`, etc. are accepted as input.
 - YouTube: the original file is uploaded unless `fit` changes it.
+
+### 10.1 Image story as a still video
+
+Why: Meta fetches `image_url` through the tunnel; on days new quick tunnels are not routed (§9.2) image posts fail. Videos with a Unified login token go straight to `rupload.facebook.com` (§9 step 6), no tunnel.
+
+```yaml
+instagram:
+  story_images_as_video: true   # default
+  image_video_seconds: 6        # 3–60 (Meta's story video length, §18)
+```
+
+- Applies when all hold: type `story`, one image, the profile's saved token is Unified login (`graph.facebook.com`), `story_images_as_video` on (README `instagram.story_images_as_video` overrides per group). Else the image goes as JPEG by `image_url` through the tunnel, as before. Feed images and carousel images always stay images.
+- Plan: the token kind is a plan input (secrets.json, `kind`); with a Unified login token `ig:direct` is added to `inputHash`, so a new token kind rewrites pending configs. Config item: `upload: ".out/<name>.ig.mp4"`, `kind: "video"`, `from_image: true`, `seconds: N`, `fit`/`target` as for any story (1080×1920).
+- Convert (skipped when up to date, as above): the image fitted by the §10 filter to the target, held N s, silent stereo track:
+  `ffmpeg -loop 1 -framerate 30 -t N -i <image> -f lavfi -t N -i anullsrc=r=48000:cl=stereo -filter_complex <fit>[v] -map [v] -map 1:a -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -r 30 -c:a aac -b:a 128k -shortest -movflags +faststart <out.mp4>`
+- Upload: a video story (`media_type=STORIES`, `upload_type=resumable`, rupload). `needsTunnel` = false, so the tunnel back-off never holds it.
+- UI: Library (Instagram cell) and Queue (group cell) show "Image story posted as a N s video"; the wizard type step shows one line for an image story while the setting is on and the profile has a Unified login token; Settings has the toggle and the seconds field.
 
 ## 11. Jobs
 
@@ -781,6 +801,7 @@ Checked in step 4 (Dec 2026, Graph API `v27.0`), from Meta's developer docs:
 - [ ] Not stated in the docs: whether carousel children must be `FINISHED` before the parent (we wait), whether stories take a caption (we send none).
 - [ ] Instagram publish limit per 24 h (Meta pages say 50 and 100). Read `content_publishing_limit` at runtime either way.
 - Instagram limits for reels, stories, carousel items: duration, file size, bitrate.
+- [x] Story and reel video specs (checked 16 Dec 2026, [IG User media](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media)): story video MOV/MP4, moov atom at the front, H.264 or HEVC, progressive, closed GOP, 4:2:0, 23–60 fps, max 1920 columns, aspect 0.1:1 to 10:1 (9:16 recommended), VBR ≤ 25 Mbps, AAC ≤ 48 kHz mono/stereo 128 kbps, **3 s to 60 s**, ≤ 100 MB. Reels: same codecs, aspect 0.01:1 to 10:1, 3 s to 15 min, ≤ 300 MB. So `image_video_seconds` is limited to 3–60; the §10.1 output (1080×1920, 30 fps, H.264 yuv420p, x264 default closed GOP, AAC 48 kHz stereo 128k, `+faststart`) fits. The fake graph does not check these; first live post of an image story with the converted file worked on 16 Dec 2026 (owner's manual test, 6 s).
 
 Checked in step 5 (15 Dec 2026), from Google's docs:
 

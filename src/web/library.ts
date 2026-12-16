@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { parseProfile, type Profile } from '../config/profile.ts';
 import { parseGroupName } from '../plan/names.ts';
 import { naturalCompare } from '../plan/natural.ts';
-import { configPath } from '../plan/plan.ts';
+import { configPath, storyVideoSeconds } from '../plan/plan.ts';
 import { PLATFORMS, type Platform, type PostRow, type Store } from '../store/store.ts';
 import { HttpError } from './http.ts';
 import { offReason } from './offReason.ts';
@@ -50,13 +50,18 @@ function listGroups(dir: string, profileId: string, profile: Profile | null, sto
   const count = new Map<string, number>();
   for (const g of parsed) if (g.id) count.set(g.id, (count.get(g.id) ?? 0) + 1);
   const groups: LibraryGroup[] = parsed.map((g) => {
-    if (!g.id) return { ...g, broken: true, platforms: none, offReasons: none };
+    if (!g.id) return { ...g, broken: true, platforms: none, offReasons: none, storyVideoSeconds: null };
     if (count.get(g.id)! > 1) {
-      return { ...g, error: `duplicate group ID ${g.id}; both ignored`, broken: true, platforms: none, offReasons: none };
+      return {
+        ...g, error: `duplicate group ID ${g.id}; both ignored`, broken: true, platforms: none, offReasons: none, storyVideoSeconds: null,
+      };
     }
     const platforms = platformStates(store.listPosts(profileId, g.id));
     const reason = (p: Platform) => (platforms[p] ? null : offReason(profile, join(dir, g.folder), p));
-    return { ...g, broken: false, platforms, offReasons: { instagram: reason('instagram'), youtube: reason('youtube') } };
+    return {
+      ...g, broken: false, platforms, offReasons: { instagram: reason('instagram'), youtube: reason('youtube') },
+      storyVideoSeconds: platforms.instagram ? storyVideoSeconds(join(dir, g.folder)) : null,
+    };
   });
   const key = (g: LibraryGroup): string => g.id ?? `~${g.folder}`;
   return groups.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));

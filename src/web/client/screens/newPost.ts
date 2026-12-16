@@ -6,11 +6,13 @@ import { newState, pickProfile } from '../wizard/model.ts';
 import { PROFILE_KEY } from '../wizard/stepStart.ts';
 import { runWizard } from '../wizard/wizard.ts';
 
+const storyVideoOf = (m: WizardMeta) => ({ seconds: m.storyVideoSeconds, profiles: m.igDirect });
+
 // The New post wizard (DESIGN §13).
 export async function newPostScreen(main: HTMLElement): Promise<void> {
   loading(main);
   const meta = await get<WizardMeta>('/api/wizard/meta');
-  const s = newState('new', meta.profiles, meta.fitCropMax, meta.imageMaxWidth);
+  const s = newState('new', meta.profiles, meta.fitCropMax, meta.imageMaxWidth, storyVideoOf(meta));
   pickProfile(s, localStorage.getItem(PROFILE_KEY));
   runWizard(main, s, { title: t('nav.newPost'), dirty: () => s.order.length > 0 });
 }
@@ -21,7 +23,7 @@ export async function editScreen(main: HTMLElement): Promise<void> {
   const [profile, folder] = location.hash.replace(/^#\/edit\//, '').split('/').map(decodeURIComponent);
   const path = `/api/library/${encodeURIComponent(profile)}/${encodeURIComponent(folder)}/edit`;
   const [meta, data] = await Promise.all([get<WizardMeta>('/api/wizard/meta'), get<EditData>(path)]);
-  const s = newState('edit', meta.profiles, meta.fitCropMax, meta.imageMaxWidth);
+  const s = newState('edit', meta.profiles, meta.fitCropMax, meta.imageMaxWidth, storyVideoOf(meta));
   s.profileId = data.profile;
   s.folder = data.folder;
   for (const f of data.files) s.files[f.name] = f;

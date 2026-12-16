@@ -36,13 +36,32 @@ export interface WizardState {
   // Edit: the folder being edited.
   folder: string;
   nextKey: number;
+  // Image stories as still videos (DESIGN §10.1): seconds (null = setting off) and the profiles whose token allows it.
+  storyVideo: StoryVideo;
 }
 
-export function newState(mode: 'new' | 'edit', profiles: ProfileEntry[], fitCropMax: number, imageMaxWidth: number): WizardState {
+export interface StoryVideo {
+  seconds: number | null;
+  profiles: string[];
+}
+
+export function newState(
+  mode: 'new' | 'edit', profiles: ProfileEntry[], fitCropMax: number, imageMaxWidth: number,
+  storyVideo: StoryVideo = { seconds: null, profiles: [] },
+): WizardState {
   return {
     mode, step: 0, profiles: profiles.filter((p) => p.profile !== null), profileId: '', batch: '', files: {}, order: [],
-    groups: [], ticked: [], fitCropMax, imageMaxWidth, folder: '', nextKey: 1,
+    groups: [], ticked: [], fitCropMax, imageMaxWidth, folder: '', nextKey: 1, storyVideo,
   };
+}
+
+// Seconds of the video an image story of this group goes out as, or null (DESIGN §10.1). A README override
+// (instagram.story_images_as_video) is not seen here; the Preview step shows the real config.
+export function storyVideoSeconds(s: WizardState, g: DraftGroup): number | null {
+  const sv = s.storyVideo;
+  if (sv.seconds === null || !sv.profiles.includes(s.profileId)) return null;
+  if (!g.instagram.on || g.instagram.type !== 'story' || g.files.length !== 1) return null;
+  return s.files[g.files[0]]?.kind === 'image' ? sv.seconds : null;
 }
 
 export const steps = (s: WizardState): StepId[] => (s.mode === 'new' ? NEW_STEPS : EDIT_STEPS);

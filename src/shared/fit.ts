@@ -17,6 +17,10 @@ export interface FitItem {
   fit: Fit | 'none';
   target: string;
   loss: number;
+  // Story image sent as a still video (DESIGN §10.1): kind video, from_image true, seconds = its length.
+  kind?: 'video';
+  from_image?: true;
+  seconds?: number;
 }
 
 const even = (n: number): number => Math.max(2, 2 * Math.floor(n / 2));

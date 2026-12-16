@@ -6,7 +6,7 @@ import { translateMessage } from '../messages.ts';
 import { button, confirmDialog, errorText, loading, toast } from '../ui.ts';
 import { timeEl } from '../when.ts';
 import type { QueueEntry, QueueList, QueueView } from '../../types.ts';
-import { stateCell } from './states.ts';
+import { stateCell, storyVideoNote } from './states.ts';
 
 const IN_FLIGHT = new Set(['converting', 'uploading', 'processing']);
 const REFRESH_MS = 3000;
@@ -97,7 +97,7 @@ function row(page: Page, v: QueueView, g: QueueEntry, i: number): HTMLElement {
   const key = `${v.profile}/${v.platform}`;
   const tr = h('tr', { class: 'queue-row', draggable: 'true' },
     h('td', { class: 'grip', 'aria-hidden': 'true' }, '⋮⋮'),
-    h('td', { class: 'folder-cell' }, folderEl(g.folder ?? g.id)),
+    h('td', { class: 'folder-cell' }, folderEl(g.folder ?? g.id), storyVideoNote(g.storyVideoSeconds)),
     h('td', null, stateCell({ state: g.state, error: g.error, paused: g.paused }, null)),
     h('td', null, tf('queue.triesOf', { n: g.attempts, max: page.list.retries })),
     h('td', null, g.at ? timeEl(g.at) : h('span', { class: 'hint' }, t('queue.notPosting'))),

@@ -23,6 +23,8 @@ export interface LibraryGroup {
   broken: boolean;
   platforms: Record<Platform, PlatformState | null>;
   offReasons: Record<Platform, string | null>;
+  // Instagram: the image story goes out as a still video of this many seconds (DESIGN §10.1); else null.
+  storyVideoSeconds: number | null;
 }
 
 export interface LibraryProfile {
@@ -45,6 +47,9 @@ export interface ProfileEntry {
 export interface GlobalSettings {
   language: Language;
   fit_crop_max: number;
+  // settings.yaml instagram.story_images_as_video and instagram.image_video_seconds (DESIGN §10.1).
+  story_images_as_video: boolean;
+  image_video_seconds: number;
 }
 
 export interface ApiErrorBody {
@@ -65,6 +70,10 @@ export interface StagedFile {
 export interface WizardMeta {
   fitCropMax: number;
   imageMaxWidth: number;
+  // Seconds of the still video an image story becomes (DESIGN §10.1); null = story_images_as_video is off.
+  storyVideoSeconds: number | null;
+  // Profiles whose Instagram token uploads video directly (Unified login): only these turn story images into videos.
+  igDirect: string[];
   profiles: ProfileEntry[];
 }
 

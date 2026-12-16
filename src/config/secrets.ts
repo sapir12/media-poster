@@ -128,6 +128,17 @@ export function igSecret(dataDir: string, profile: string): IgSecret | null {
 
 export const igKind = (s: IgSecret): IgKind => (s.kind === 'unified' ? 'unified' : 'instagram');
 
+// The profile's saved Instagram token uploads video straight to Meta (Unified login: resumable upload, no tunnel).
+// An unreadable secrets.json counts as no.
+export function igDirectUpload(dataDir: string, profile: string): boolean {
+  try {
+    const s = igSecret(dataDir, profile);
+    return s !== null && igKind(s) === 'unified';
+  } catch {
+    return false;
+  }
+}
+
 export function setIgSecret(dataDir: string, profile: string, secret: IgSecret | null, warn?: Warn): void {
   const s = readSecrets(dataDir);
   const entry = { ...s.profiles[profile] };

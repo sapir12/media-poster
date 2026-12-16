@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { igDirectUpload } from '../config/secrets.ts';
 import { isMediaName } from '../media/kinds.ts';
 import type { WebContext } from './context.ts';
 import { frame, parseSpec } from './frames.ts';
@@ -30,7 +31,12 @@ export function registerWizard(r: Router, ctx: WebContext): void {
 
   r.on('GET', '/api/wizard/meta', (): WizardMeta => {
     const { settings } = ctx.load();
-    return { fitCropMax: settings.fit_crop_max, imageMaxWidth: settings.encode.image.max_width, profiles: listProfiles(ctx.media()) };
+    const profiles = listProfiles(ctx.media());
+    return {
+      fitCropMax: settings.fit_crop_max, imageMaxWidth: settings.encode.image.max_width, profiles,
+      storyVideoSeconds: settings.instagram.story_images_as_video ? settings.instagram.image_video_seconds : null,
+      igDirect: profiles.map((p) => p.id).filter((id) => igDirectUpload(settings.paths.data, id)),
+    };
   });
 
   r.on('POST', '/api/uploads', () => ({ batch: newBatch(ctx.uploads()) }));

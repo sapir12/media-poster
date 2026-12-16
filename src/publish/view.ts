@@ -1,5 +1,7 @@
 // What the Queue page, the dry run and the wizard Preview show. Reads only.
+import { join } from 'node:path';
 import type { Slots } from '../config/profile.ts';
+import { storyVideoSeconds } from '../plan/plan.ts';
 import type { Registry } from '../platforms/platform.ts';
 import { slotHistory } from '../store/posts.ts';
 import { PLATFORMS, type Platform, type PostRow, type State, type Store } from '../store/store.ts';
@@ -17,6 +19,8 @@ export interface QueueEntry {
   paused: boolean;
   // Expected post time if nothing fails; null when the group will not post as things are.
   at: string | null;
+  // Instagram: the image story goes out as a still video of this many seconds (DESIGN §10.1); else null.
+  storyVideoSeconds: number | null;
 }
 
 export interface QueueView {
@@ -64,9 +68,11 @@ export function queueViews(media: string, store: Store, adapters: Registry, nowM
         next: slot?.next ?? null,
         groups: rows.map((r) => {
           const i = takers.indexOf(r);
+          const folder = folders.get(r.group_id) ?? null;
           return {
-            id: r.group_id, folder: folders.get(r.group_id) ?? null, state: r.state, attempts: r.attempts,
+            id: r.group_id, folder, state: r.state, attempts: r.attempts,
             error: r.error, paused: r.paused === 1, at: i >= 0 ? (at[i] ?? null) : null,
+            storyVideoSeconds: platform === 'instagram' && folder ? storyVideoSeconds(join(p.dir, folder)) : null,
           };
         }),
       });

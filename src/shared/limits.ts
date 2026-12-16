@@ -6,6 +6,11 @@ export const IG_HASHTAGS_MAX = 30;
 export const IG_REEL_MIN_S = 3;
 export const IG_REEL_MAX_S = 15 * 60;
 export const IG_STORY_MAX_S = 60;
+// Story image sent as a still video (DESIGN §10.1): Meta's story video length is 3 s to 60 s (§18).
+export const IMAGE_VIDEO_MIN_S = 3;
+export const IMAGE_VIDEO_MAX_S = 60;
+export const IMAGE_VIDEO_DEFAULT_S = 6;
+export const IMAGE_VIDEO_FPS = 30;
 export const IG_IMAGE_RATIO_MIN = 4 / 5;
 export const IG_IMAGE_RATIO_MAX = 1.91;
 

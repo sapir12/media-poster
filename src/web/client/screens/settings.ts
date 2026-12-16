@@ -16,9 +16,14 @@ function globalCard(s: GlobalSettings): HTMLElement {
   const errors = new FormErrors(box);
   const language = select(LANGS.map((l) => ({ value: l, label: t(`lang.${l}` as Key) })), s.language);
   const fit = numberInput(s.fit_crop_max, { min: '0', max: '1', step: '0.01' });
+  const storyVideo = checkbox(t('settings.storyVideo'), s.story_images_as_video);
+  const seconds = numberInput(s.image_video_seconds, { min: '3', max: '60', step: '1' });
   const save = button(t('common.save'), () => {
     errors.clear();
-    call<GlobalSettings>('PUT', '/api/settings', { language: language.value, fit_crop_max: Number(fit.value) })
+    call<GlobalSettings>('PUT', '/api/settings', {
+      language: language.value, fit_crop_max: Number(fit.value),
+      story_images_as_video: storyVideo.input.checked, image_video_seconds: Number(seconds.value),
+    })
       .then((saved) => {
         if (saved.language !== s.language) location.reload();
         else toast(t('common.saved'));
@@ -28,6 +33,8 @@ function globalCard(s: GlobalSettings): HTMLElement {
   return card(t('settings.global'),
     errors.add('language', field(t('settings.language'), language)).wrap,
     errors.add('fit_crop_max', field(t('settings.fit'), fit, t('settings.fitHint'))).wrap,
+    errors.add('instagram.story_images_as_video', group(t('platform.instagram'), storyVideo.wrap)).wrap,
+    errors.add('instagram.image_video_seconds', field(t('settings.storyVideoSeconds'), seconds, t('settings.storyVideoHint'))).wrap,
     box, save);
 }
 

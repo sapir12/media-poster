@@ -6,7 +6,7 @@ import { PRIVACY_VALUES, YT_CATEGORIES } from '../../../shared/draft.ts';
 import { FIT_MODES } from '../../../shared/fit.ts';
 import { kindOfName } from '../../../shared/kinds.ts';
 import { durationFits, durationRange, typesFor, type Platform } from '../../../shared/rules.ts';
-import { fitView, itemsOf, normalize, PLATFORMS, type WGroup } from './model.ts';
+import { fitView, itemsOf, normalize, PLATFORMS, storyVideoSeconds, type WGroup } from './model.ts';
 import { applyAllButton, groupCard, radios, thumb, type Ctx } from './parts.ts';
 import { sendFile } from './upload.ts';
 
@@ -24,11 +24,14 @@ function typeChoice(c: Ctx, g: WGroup, platform: Platform): HTMLElement {
       hint: fits || !r ? undefined : tf('wizard.lengthRange', { d: ltrText(Math.round(longest)), min: ltrText(r.min), max: ltrText(r.max) }),
     };
   });
-  return radios(t(`platform.${platform}`), options, g[platform].type, (v) => {
+  const box = radios(t(`platform.${platform}`), options, g[platform].type, (v) => {
     g[platform].type = v;
     normalize(c.s, g);
     c.rerender();
   }, `type-${g.key}-${platform}`);
+  const secs = platform === 'instagram' ? storyVideoSeconds(c.s, g) : null;
+  if (secs !== null) box.append(h('p', { class: 'hint', 'data-k': `story-video-${g.key}` }, tf('wizard.storyAsVideo', { n: ltrText(secs) })));
+  return box;
 }
 
 export function typeStep(c: Ctx): HTMLElement {
