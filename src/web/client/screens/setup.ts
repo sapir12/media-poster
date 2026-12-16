@@ -1,12 +1,12 @@
 // Setup page (DESIGN §14): one-time platform setup as a checklist. Each item: what to click, links,
 // a field where one applies, Check. State comes from the Accounts APIs; no logic of its own on the server.
 import { call, get } from '../api.ts';
-import { ltr, ltrText } from '../bidi.ts';
+import { ltr, ltrText, stepsEl } from '../bidi.ts';
 import { clear, h, type Child } from '../dom.ts';
 import { t, tf, type Key } from '../i18n.ts';
 import { button, errorText, loading, toast } from '../ui.ts';
 import type { IgAccountView, ProfileEntry, VersionInfo, YtAccountView, YtOverview } from '../../types.ts';
-import { igBlock } from './accounts.ts';
+import { emptyIg, igBlock } from './accounts.ts';
 import { googleCard, QuotaView, youtubeBlock, ytError } from './youtube.ts';
 
 type Status = 'done' | 'todo' | 'unknown' | 'optional';
@@ -35,13 +35,6 @@ const DAY_MS = 86_400_000;
 const TESTING_DAYS = 7;
 
 const works = (v: { connected: boolean; invalidSince: string | null }): boolean => v.connected && !v.invalidSince;
-
-// "A → B → C": each part is isolated in the page direction, so a run of English UI names between
-// arrows keeps its order in he/ar (a plain mixed string would reverse adjacent English parts).
-function stepsEl(text: string): Child[] {
-  const dir = document.documentElement.dir === 'rtl' ? 'rtl' : 'ltr';
-  return text.split(/ ([←→]) /).map((part, i) => (i % 2 === 1 ? ` ${part} ` : h('bdi', { dir }, part)));
-}
 
 function itemEl(n: number, item: Item, redraw: () => void): HTMLElement {
   const [cls, label] = CHIP[item.status];
@@ -96,8 +89,7 @@ export async function setupScreen(main: HTMLElement): Promise<void> {
   ]);
   const redraw = () => { void setupScreen(main); };
   const ids = profiles.filter((p) => p.profile).map((p) => p.id);
-  const igOf = (id: string): IgAccountView => igs.find((x) => x.profile === id)
-    ?? { profile: id, connected: false, username: '', userId: '', tokenTail: '', invalidSince: null, savedAt: null, expiresAt: null };
+  const igOf = (id: string): IgAccountView => igs.find((x) => x.profile === id) ?? emptyIg(id);
   const ytOf = (id: string): YtAccountView => yt.profiles.find((x) => x.profile === id)
     ?? { profile: id, connected: false, channelId: '', channelTitle: '', invalidSince: null, savedAt: null };
 
@@ -123,15 +115,17 @@ export async function setupScreen(main: HTMLElement): Promise<void> {
     title: 'guide.profile.title', steps: t('guide.profile.steps'), links: [], status: ids.length > 0 ? 'done' : 'todo',
     body: h('p', null, h('a', { href: '#/settings' }, t('nav.settings'))), check: reload,
   }];
+  // Instagram API with Unified login (DESIGN §14.1): new Meta apps offer only this setup.
+  const META_APPS = 'https://developers.facebook.com/apps/';
+  const byIg = (title: Key, steps: Key, links: string[]): Item =>
+    ({ title, steps: t(steps), links, status: byEvidence(igWorks), note: 'guide.byToken', check: checkIg });
   const instagram: Item[] = [
-    { title: 'guide.ig.account.title', steps: t('guide.ig.account.steps'), links: ['https://help.instagram.com/502981923235522'],
-      status: byEvidence(igWorks), note: 'guide.byToken', check: checkIg },
-    { title: 'guide.ig.app.title', steps: t('guide.ig.app.steps'), links: ['https://developers.facebook.com/apps/'],
-      status: byEvidence(igWorks), note: 'guide.byToken', check: checkIg },
-    { title: 'guide.ig.tester.title', steps: t('guide.ig.tester.steps'),
-      links: ['https://developers.facebook.com/apps/', 'https://www.instagram.com/accounts/manage_access/'],
-      status: byEvidence(igWorks), note: 'guide.byToken', check: checkIg },
-    { title: 'guide.ig.token.title', steps: t('guide.ig.token.steps'), links: ['https://developers.facebook.com/apps/'],
+    byIg('guide.ig.account.title', 'guide.ig.account.steps', ['https://help.instagram.com/502981923235522']),
+    byIg('guide.ig.business.title', 'guide.ig.business.steps', ['https://business.facebook.com/']),
+    byIg('guide.ig.app.title', 'guide.ig.app.steps', [META_APPS]),
+    byIg('guide.ig.config.title', 'guide.ig.config.steps', [META_APPS]),
+    byIg('guide.ig.tester.title', 'guide.ig.tester.steps', [META_APPS, 'https://www.instagram.com/accounts/manage_access/']),
+    { title: 'guide.ig.token.title', steps: t('guide.ig.token.steps'), links: [META_APPS], note: 'guide.ig.token.note',
       status: igTokens ? 'done' : 'todo', body: perProfile(ids, (id) => igBlock(id, igOf(id), redraw)), check: reload },
     { title: 'guide.ig.check.title', steps: t('guide.ig.check.steps'), links: [], status: igAll ? 'done' : 'todo', check: checkIg },
   ];

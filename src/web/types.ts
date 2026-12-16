@@ -116,11 +116,24 @@ export interface IgAccountView {
   username: string;
   userId: string;
   tokenTail: string;
+  // instagram = API setup with Instagram login (graph.instagram.com); unified = API setup with Unified login
+  // (graph.facebook.com, system-user token); null = no token.
+  kind: 'instagram' | 'unified' | null;
+  host: string;
+  // unified: the business portfolio the token belongs to; else ''.
+  clientBusinessId: string;
   // Set when Meta refused the token; the Instagram queue is skipped until a new token or a good Test connection.
   invalidSince: string | null;
   savedAt: string | null;
-  // Known after the first refresh; null = estimate 60 days from savedAt.
+  // instagram: known after the first refresh; null = estimate 60 days from savedAt. unified: always null
+  // (the expiry is set in the Meta configuration).
   expiresAt: string | null;
+}
+
+// PUT /api/profiles/<id>/instagram/token answer when the token may post to several Instagram accounts:
+// the page asks which one, then sends the token again with `account` (the token never comes back).
+export interface IgPick {
+  pick: { id: string; username: string }[];
 }
 
 export interface IgTestResult {

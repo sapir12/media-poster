@@ -57,7 +57,7 @@ export interface FieldBox {
   setError: (text: string | null) => void;
 }
 
-export function field(label: string, control: HTMLElement, hint?: string): FieldBox {
+export function field(label: string, control: HTMLElement, hint?: Child): FieldBox {
   const cid = control.id || newId();
   control.id = cid;
   const error = h('p', { class: 'field-error', id: `${cid}-err`, role: 'alert', hidden: true });

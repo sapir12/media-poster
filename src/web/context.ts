@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { loadSettings, type LoadedSettings } from '../config/settings.ts';
 import { ffprobe, type Probe } from '../media/probe.ts';
+import type { GraphBases } from '../platforms/graph.ts';
 import type { Deps } from '../publish/deps.ts';
 import { localZone } from '../publish/time.ts';
 import { open, type Store } from '../store/store.ts';
@@ -17,8 +18,8 @@ export interface WebContext {
   publishOverrides: Partial<Deps>;
   // The "Post now" run in progress, if any.
   publishing: Promise<unknown> | null;
-  // Graph API base URL; undefined = graph.instagram.com (tests: a local fake).
-  graphBase?: string;
+  // Graph API base URL per token kind; undefined = graph.instagram.com / graph.facebook.com (tests: local fakes).
+  graphBases?: GraphBases;
   // Google base URL; undefined = the real Google hosts (tests: a local fake).
   googleBase?: string;
   // GitHub API base URL for the version check; undefined = api.github.com (tests: a local fake).
@@ -33,7 +34,7 @@ export interface WebContext {
 }
 
 export function createContext(
-  home: string, probe: Probe = ffprobe, publishOverrides: Partial<Deps> = {}, graphBase?: string,
+  home: string, probe: Probe = ffprobe, publishOverrides: Partial<Deps> = {}, graphBases?: GraphBases,
 ): WebContext {
   const first = loadSettings(home).settings;
   const ctx: WebContext = {
@@ -45,7 +46,7 @@ export function createContext(
     tz: publishOverrides.tz ?? localZone(),
     publishOverrides,
     publishing: null,
-    graphBase,
+    graphBases,
     load: () => loadSettings(home),
     media: () => ctx.load().settings.paths.media,
     uploads: () => join(ctx.load().settings.paths.data, 'uploads'),

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Probe } from '../src/media/probe.ts';
+import type { GraphBases } from '../src/platforms/graph.ts';
 import type { Deps } from '../src/publish/deps.ts';
 import { createWebServer, type WebOptions, type WebServer } from '../src/web/server.ts';
 
@@ -20,11 +21,13 @@ export interface Running {
 }
 
 export async function start(
-  t: { after: (fn: () => Promise<void>) => void }, probe?: Probe, publish?: Partial<Deps>, graphBase?: string,
+  t: { after: (fn: () => Promise<void>) => void }, probe?: Probe, publish?: Partial<Deps>, graphBases?: GraphBases,
   extra: Partial<WebOptions> = {},
 ): Promise<Running> {
   const home = mkdtempSync(join(tmpdir(), 'media-poster-web-'));
-  const web = createWebServer({ home, probe, publish, graphBase, ...extra });
+  // No test reaches Meta: without fakes both Graph hosts point at a port nothing listens on.
+  const bases = graphBases ?? { instagram: 'http://127.0.0.1:9', unified: 'http://127.0.0.1:9' };
+  const web = createWebServer({ home, probe, publish, graphBases: bases, ...extra });
   await new Promise<void>((resolve) => web.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await web.close();

@@ -50,3 +50,32 @@ test('keys built at run time exist', async () => {
   ];
   for (const k of keys) assert.ok(k in TABLES.en, k);
 });
+
+test('Setup steps: same number of steps in every language; he/ar arrows ←, en →; Meta UI names unchanged inside one step', () => {
+  const steps = Object.keys(TABLES.en).filter((k) => k.startsWith('guide.') && k.endsWith('.steps')) as (keyof typeof TABLES.en)[];
+  const count = (s: string, arrow: string) => s.split(` ${arrow} `).length - 1;
+  for (const k of steps) {
+    const n = count(TABLES.en[k], '→');
+    assert.equal(count(TABLES.en[k], '←'), 0, k);
+    for (const lang of ['he', 'ar'] as const) {
+      assert.equal(count(TABLES[lang][k], '←'), n, `${lang} ${k}`);
+      assert.equal(count(TABLES[lang][k], '→'), 0, `${lang} ${k}`);
+    }
+  }
+  // English names from Meta's dashboard and instagram.com (DESIGN §14.1): each stays whole in one isolated part.
+  const names = [
+    'business.facebook.com', 'Create a business portfolio', 'Manage messaging & content on Instagram', 'Use cases', 'Customize',
+    'API setup with Unified login', 'Create new configuration', 'Edit permissions', 'instagram_basic', 'instagram_content_publish',
+    'Never', 'Use this configuration', 'Redirect URL', 'Generate access tokens', 'Add account', 'Instagram Tester',
+    'Website permissions', 'Apps and websites', 'Tester Invites', 'Generate token',
+  ];
+  for (const name of names) {
+    const keys = steps.filter((k) => k.startsWith('guide.ig.') && TABLES.en[k].includes(name));
+    assert.ok(keys.length > 0, name);
+    for (const k of keys) {
+      for (const lang of ['en', 'he', 'ar'] as const) {
+        assert.ok(TABLES[lang][k].split(/ [←→] /).some((part) => part.includes(name)), `${lang} ${k}: ${name}`);
+      }
+    }
+  }
+});

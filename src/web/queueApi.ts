@@ -23,7 +23,7 @@ function platformOf(v: string): Platform {
 export function registerQueue(r: Router, ctx: WebContext): void {
   const settings = () => ctx.load().settings;
   const adapters = () => ctx.publishOverrides.adapters
-    ?? registry(settings(), { graphBase: ctx.graphBase, googleBase: ctx.googleBase, store: ctx.store, tz: ctx.tz, now: ctx.now });
+    ?? registry(settings(), { graphBases: ctx.graphBases, googleBase: ctx.googleBase, store: ctx.store, tz: ctx.tz, now: ctx.now });
   const busy = () => ctx.publishing !== null || lockHeld(settings().paths.data, ctx.now());
 
   const queueOf = (q: Req): { profile: string; platform: Platform } => {

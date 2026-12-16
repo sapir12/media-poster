@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readSecrets, writeSecrets, type IgSecret } from '../src/config/secrets.ts';
-import { refreshTokens } from '../src/platforms/refresh.ts';
+import { refreshTokens, UNIFIED_SKIP } from '../src/platforms/refresh.ts';
 import { open } from '../src/store/store.ts';
 import { startFakeGraph } from './fakeGraph.ts';
 import { tempDir } from './helpers.ts';
@@ -30,7 +30,7 @@ test('refreshes only tokens ≥ 24 h old; one failure does not stop the others; 
   const store = open(':memory:');
   t.after(() => store.close());
   const lines: string[] = [];
-  const results = await refreshTokens({ dataDir: data, graphBase: graph.url, now: () => new Date(NOW), print: (l) => lines.push(l), store });
+  const results = await refreshTokens({ dataDir: data, graphBases: { instagram: graph.url, unified: 'http://127.0.0.1:9' }, now: () => new Date(NOW), print: (l) => lines.push(l), store });
 
   assert.deepEqual(results.map((r) => [r.profile, r.result]), [['alpha', 'failed'], ['beta', 'refreshed'], ['gamma', 'young']]);
   const after = readSecrets(data).profiles;
@@ -47,4 +47,26 @@ test('refreshes only tokens ≥ 24 h old; one failure does not stop the others; 
   assert.equal(events[1], `token refreshed; expires ${new Date(NOW + 5_184_000_000).toISOString()}`);
   const text = [...lines, ...events].join('\n');
   for (const tok of [bad, old, young, after.beta.instagram!.token]) assert.ok(!text.includes(tok), tok);
+});
+
+test('Unified login tokens are skipped: no request to either host, no event, token unchanged', async (t) => {
+  const data = tempDir(t);
+  const su = 'EAAsystemUSERtoken0123456789abcdef';
+  const fb = await startFakeGraph({ token: su, userId: '1', username: 'u', now: () => new Date(NOW), host: 'facebook' });
+  const ig = await startFakeGraph({ token: 'IGAAunusedTOKEN-dddddddddd', userId: '1', username: 'u', now: () => new Date(NOW) });
+  t.after(() => fb.close());
+  t.after(() => ig.close());
+  const old: IgSecret = { ...secret(su, 30 * 24 * HOUR), kind: 'unified', host: 'graph.facebook.com', client_business_id: '42' };
+  writeSecrets(data, { version: 1, profiles: { zeta: { instagram: old } } });
+  const store = open(':memory:');
+  t.after(() => store.close());
+  const lines: string[] = [];
+  const results = await refreshTokens({
+    dataDir: data, graphBases: { instagram: ig.url, unified: fb.url }, now: () => new Date(NOW), print: (l) => lines.push(l), store,
+  });
+  assert.deepEqual(results.map((r) => [r.profile, r.result, r.message]), [['zeta', 'unified', UNIFIED_SKIP]]);
+  assert.deepEqual([fb.requests.length, ig.requests.length], [0, 0]);
+  assert.deepEqual(readSecrets(data).profiles.zeta.instagram, old);
+  assert.equal(store.listEvents().length, 0);
+  assert.deepEqual(lines, [`zeta  instagram  ${UNIFIED_SKIP}`]);
 });

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setIgSecret } from '../src/config/secrets.ts';
+import { setIgSecret, type IgKind } from '../src/config/secrets.ts';
 import { parseSettings, type Settings } from '../src/config/settings.ts';
 import type { MediaInfo } from '../src/media/probe.ts';
 import { planAll } from '../src/plan/plan.ts';
@@ -17,6 +17,12 @@ import { fakeConvert, local, TZ } from './publish.helpers.ts';
 
 export const TOKEN = 'IGAAtestTOKEN0123456789abcdefSECRET';
 export const USER = '17841400000000178';
+// Unified login: a system-user token (EAA…) on graph.facebook.com, two Instagram accounts shared with it.
+export const SU_TOKEN = 'EAAtestSYSTEMuser0123456789abcdefSECRET';
+export const OTHER = '17841400000000999';
+export const BUSINESS = '987654321098765';
+// A port nothing listens on: a request to the wrong host fails at once and never leaves this PC.
+export const NOWHERE = 'http://127.0.0.1:9';
 
 export interface GroupSpec {
   files: Record<string, MediaInfo>;
@@ -33,12 +39,16 @@ export interface IgFixture {
   lines: string[];
   deps: Deps;
   real: Registry;
+  kind: IgKind;
+  token: string;
   post: (groupId: string) => ReturnType<typeof publishRun>;
   run: () => ReturnType<typeof publishRun>;
   row: (groupId: string) => ReturnType<Store['getPost']>;
 }
 
-export async function igFixture(t: { after: (fn: () => Promise<void>) => void }, groups: Record<string, GroupSpec>): Promise<IgFixture> {
+export async function igFixture(
+  t: { after: (fn: () => Promise<void>) => void }, groups: Record<string, GroupSpec>, kind: IgKind = 'instagram',
+): Promise<IgFixture> {
   const home = mkdtempSync(join(tmpdir(), 'media-poster-ig-'));
   const settings = parseSettings('', home);
   const profileDir = join(settings.paths.media, 'cooking');
@@ -58,10 +68,15 @@ export async function igFixture(t: { after: (fn: () => Promise<void>) => void },
   await planAll({ settings, settingsBytes: Buffer.alloc(0), store, probe: fakeProbe(table) });
   const clock = { t: local(2026, 12, 15, 18, 5) };
   const now = () => new Date(clock.t);
-  const graph = await startFakeGraph({ token: TOKEN, userId: USER, username: 'cook', now });
-  setIgSecret(settings.paths.data, 'cooking', {
-    token: TOKEN, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null,
+  const unified = kind === 'unified';
+  const token = unified ? SU_TOKEN : TOKEN;
+  const graph = await startFakeGraph({
+    token, userId: USER, username: 'cook', now, host: unified ? 'facebook' : 'instagram',
+    accounts: unified ? [{ id: OTHER, username: 'travel' }, { id: USER, username: 'cook' }] : undefined, clientBusinessId: BUSINESS,
   });
+  setIgSecret(settings.paths.data, 'cooking', unified
+    ? { token, kind, host: 'graph.facebook.com', user_id: USER, username: 'cook', client_business_id: BUSINESS, saved_at: now().toISOString(), expires_at: null }
+    : { token, user_id: USER, username: 'cook', saved_at: now().toISOString(), expires_at: null });
   const tunnels = { opened: 0, stopped: 0 };
   const exposer = createExposer({
     port: 0,
@@ -78,7 +93,8 @@ export async function igFixture(t: { after: (fn: () => Promise<void>) => void },
   });
   const lines: string[] = [];
   const fast = async () => undefined;
-  const real = registry(settings, { graphBase: graph.url, exposer, sleep: fast, childPollMs: 0 });
+  const graphBases = unified ? { unified: graph.url, instagram: NOWHERE } : { instagram: graph.url, unified: NOWHERE };
+  const real = registry(settings, { graphBases, exposer, sleep: fast, childPollMs: 0 });
   const deps = makeDeps(settings, store, {
     adapters: real,
     now,
@@ -88,7 +104,7 @@ export async function igFixture(t: { after: (fn: () => Promise<void>) => void },
     print: (l) => { lines.push(l); },
   });
   return {
-    settings, store, graph, exposer, tunnels, clock, lines, deps, real,
+    settings, store, graph, exposer, tunnels, clock, lines, deps, real, kind, token,
     post: (groupId) => publishRun(deps, { profile: 'cooking', groupId, platform: 'instagram' }),
     run: () => publishRun(deps),
     row: (groupId) => store.getPost({ profile: 'cooking', groupId, platform: 'instagram' }),

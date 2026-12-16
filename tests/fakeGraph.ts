@@ -1,4 +1,6 @@
-// A local stand-in for graph.instagram.com. It fetches image_url / video_url like Meta does.
+// A local stand-in for graph.instagram.com (host 'instagram', Instagram login tokens) or graph.facebook.com
+// (host 'facebook', Unified login system-user tokens). It fetches image_url / video_url like Meta does.
+// Each fake knows only its own tokens, so a token of the other kind gets 190 like on the real hosts.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GRAPH_VERSION } from '../src/platforms/graph.ts';
@@ -7,6 +9,7 @@ type Status = 'IN_PROGRESS' | 'FINISHED' | 'PUBLISHED' | 'ERROR' | 'EXPIRED';
 
 export interface Container {
   id: string;
+  account: string;
   params: Record<string, string>;
   polls: number;
   published: boolean;
@@ -32,9 +35,17 @@ export interface ErrorRule {
   times: number;
 }
 
+export interface FakeAccount {
+  id: string;
+  username: string;
+}
+
 export interface FakeGraph {
   url: string;
+  host: 'instagram' | 'facebook';
   tokens: Set<string>;
+  // facebook: the Instagram accounts shared with the system user (assigned_instagram_accounts).
+  accounts: FakeAccount[];
   requests: Request[];
   containers: Map<string, Container>;
   media: Media[];
@@ -50,9 +61,22 @@ export interface FakeGraph {
     errors: ErrorRule[];
     dropAfterPublish: number;
     refreshFail: Set<string>;
+    // facebook: accounts per page of assigned_instagram_accounts.
+    pageSize: number;
   };
   onRequest: (r: Request) => void;
   close(): Promise<void>;
+}
+
+export interface FakeGraphOptions {
+  token: string;
+  // instagram: the account of the token. facebook: the first shared account unless `accounts` is given.
+  userId: string;
+  username: string;
+  now: () => Date;
+  host?: 'instagram' | 'facebook';
+  accounts?: FakeAccount[];
+  clientBusinessId?: string;
 }
 
 const metaTime = (d: Date): string => d.toISOString().replace(/\.\d{3}Z$/, '+0000');
@@ -65,11 +89,17 @@ function read(req: IncomingMessage): Promise<string> {
   });
 }
 
-export async function startFakeGraph(o: { token: string; userId: string; username: string; now: () => Date }): Promise<FakeGraph> {
+const noField = (field: string, node: string) =>
+  ({ error: { code: 100, type: 'OAuthException', message: `(#100) Tried accessing nonexisting field (${field}) on node type (${node})` } });
+
+export async function startFakeGraph(o: FakeGraphOptions): Promise<FakeGraph> {
   let next = 1;
+  const host = o.host ?? 'instagram';
   const g: FakeGraph = {
     url: '',
+    host,
     tokens: new Set([o.token]),
+    accounts: o.accounts ?? [{ id: o.userId, username: o.username }],
     requests: [],
     containers: new Map(),
     media: [],
@@ -78,11 +108,12 @@ export async function startFakeGraph(o: { token: string; userId: string; usernam
     publishCalls: 0,
     opts: {
       pollsUntilFinished: 1, finalStatus: 'FINISHED', statusText: '', quotaUsage: 3, quotaTotal: 100,
-      errors: [], dropAfterPublish: 0, refreshFail: new Set(),
+      errors: [], dropAfterPublish: 0, refreshFail: new Set(), pageSize: 25,
     },
     onRequest: () => undefined,
     close: async () => undefined,
   };
+  const accountIds = (): string[] => (host === 'facebook' ? g.accounts.map((a) => a.id) : [o.userId]);
 
   const status = (c: Container, count: boolean): Status => {
     if (c.published) return 'PUBLISHED';
@@ -102,15 +133,45 @@ export async function startFakeGraph(o: { token: string; userId: string; usernam
     }
   }
 
+  function me(params: Record<string, string>): unknown {
+    const fields = (params.fields ?? '').split(',').filter(Boolean);
+    if (host === 'facebook') {
+      const bad = fields.find((f) => f !== 'id' && f !== 'client_business_id' && f !== 'name');
+      if (bad) return noField(bad, 'SystemUser');
+      return { client_business_id: o.clientBusinessId ?? '1234567890', id: 'system-user-1' };
+    }
+    const bad = fields.find((f) => f !== 'id' && f !== 'user_id' && f !== 'username');
+    if (bad) return noField(bad, 'User');
+    return { user_id: o.userId, username: o.username, id: 'app-scoped-1' };
+  }
+
+  // facebook: one page of the shared accounts; `after` is the index of the next one.
+  function assigned(params: Record<string, string>): unknown {
+    const from = Number(params.after ?? '0');
+    const page = g.accounts.slice(from, from + g.opts.pageSize);
+    const end = from + page.length;
+    return {
+      data: page.map((a) => ({ id: a.id, username: a.username })),
+      paging: { cursors: { before: String(from), after: String(end) }, ...(end < g.accounts.length ? { next: `${g.url}/next` } : {}) },
+    };
+  }
+
   async function route(req: Request, res: ServerResponse): Promise<unknown> {
     const v = `/${GRAPH_VERSION}/`;
     const p = req.path.startsWith(v) ? req.path.slice(v.length) : req.path;
-    const uid = o.userId;
-    if (req.method === 'GET' && p === 'me') return { user_id: uid, username: o.username, id: 'app-scoped-1' };
-    if (req.method === 'GET' && p === `${uid}/content_publishing_limit`) {
+    if (req.method === 'GET' && p === 'me') return me(req.params);
+    if (req.method === 'GET' && p === 'me/assigned_instagram_accounts') {
+      return host === 'facebook' ? assigned(req.params) : { error: { code: 100, message: `Unsupported get request ${p}` } };
+    }
+    const edge = /^([^/]+)\/(content_publishing_limit|media|media_publish|stories)$/.exec(p);
+    const uid = edge && accountIds().includes(edge[1]) ? edge[1] : null;
+    if (edge && !uid) {
+      return { error: { code: 100, error_subcode: 33, message: `Unsupported request. Object with ID '${edge[1]}' does not exist` } };
+    }
+    if (req.method === 'GET' && uid && edge![2] === 'content_publishing_limit') {
       return { data: [{ quota_usage: g.opts.quotaUsage, config: { quota_total: g.opts.quotaTotal, quota_duration: 86400 } }] };
     }
-    if (req.method === 'POST' && p === `${uid}/media`) {
+    if (req.method === 'POST' && uid && edge![2] === 'media') {
       const url = req.params.image_url ?? req.params.video_url;
       if (url && !(await fetchMedia(url))) return { error: { code: 9004, error_subcode: 2207052, message: 'Media download has failed.' } };
       if (req.params.media_type === 'CAROUSEL') {
@@ -120,13 +181,15 @@ export async function startFakeGraph(o: { token: string; userId: string; usernam
         }
       }
       const id = `c${next++}`;
-      g.containers.set(id, { id, params: req.params, polls: 0, published: false });
+      g.containers.set(id, { id, account: uid, params: req.params, polls: 0, published: false });
       return { id };
     }
-    if (req.method === 'POST' && p === `${uid}/media_publish`) {
+    if (req.method === 'POST' && uid && edge![2] === 'media_publish') {
       g.publishCalls++;
       const c = g.containers.get(req.params.creation_id ?? '');
-      if (!c || status(c, false) !== 'FINISHED') return { error: { code: 9007, error_subcode: 2207027, message: 'Media ID is not available' } };
+      if (!c || c.account !== uid || status(c, false) !== 'FINISHED') {
+        return { error: { code: 9007, error_subcode: 2207027, message: 'Media ID is not available' } };
+      }
       c.published = true;
       const id = `m${next++}`;
       const m = { id, caption: c.params.caption ?? '', timestamp: metaTime(o.now()), permalink: `https://www.instagram.com/p/${id}/` };
@@ -138,8 +201,8 @@ export async function startFakeGraph(o: { token: string; userId: string; usernam
       }
       return { id };
     }
-    if (req.method === 'GET' && (p === `${uid}/media` || p === `${uid}/stories`)) {
-      return { data: p.endsWith('stories') ? g.stories : g.media };
+    if (req.method === 'GET' && uid && (edge![2] === 'media' || edge![2] === 'stories')) {
+      return { data: edge![2] === 'stories' ? g.stories : g.media };
     }
     if (req.method === 'GET' && g.containers.has(p)) {
       const c = g.containers.get(p)!;
@@ -165,6 +228,7 @@ export async function startFakeGraph(o: { token: string; userId: string; usernam
       };
       if (url.pathname === '/refresh_access_token') {
         const tok = params.access_token ?? '';
+        if (host === 'facebook') return send(400, { error: { code: 100, message: 'Unknown path components: /refresh_access_token' } });
         if (params.grant_type !== 'ig_refresh_token' || !g.tokens.has(tok) || g.opts.refreshFail.has(tok)) {
           return send(400, { error: { code: 190, message: `Invalid OAuth access token ${tok}`, type: 'OAuthException' } });
         }

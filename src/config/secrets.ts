@@ -4,12 +4,23 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, re
 import { join } from 'node:path';
 import { addSecret, redact } from './redact.ts';
 
+// instagram: Instagram User token (API setup with Instagram login), graph.instagram.com.
+// unified: system-user token (API setup with Unified login), graph.facebook.com (DESIGN §14.1).
+export type IgKind = 'instagram' | 'unified';
+
 export interface IgSecret {
   token: string;
+  // Missing in files written before Unified login support = 'instagram'.
+  kind?: IgKind;
+  // API host of the kind, for people reading the file; requests use the host of `kind`.
+  host?: string;
+  // The Instagram professional account ID used in /{ig-user-id}/… paths.
   user_id: string;
   username: string;
+  // unified only: the business portfolio the token belongs to (GET /me?fields=client_business_id).
+  client_business_id?: string;
   saved_at: string;
-  // From the refresh answer; null = not known yet (a pasted token).
+  // From the refresh answer; null = not known (a pasted token; always null for unified: expiry is set in the Meta configuration).
   expires_at: string | null;
   // Set when Meta answered with a token or permission error; the Instagram queue is skipped until cleared.
   invalid_since?: string | null;
@@ -114,6 +125,8 @@ export function writeSecrets(dataDir: string, s: SecretsFile, warn: Warn = conso
 export function igSecret(dataDir: string, profile: string): IgSecret | null {
   return readSecrets(dataDir).profiles[profile]?.instagram ?? null;
 }
+
+export const igKind = (s: IgSecret): IgKind => (s.kind === 'unified' ? 'unified' : 'instagram');
 
 export function setIgSecret(dataDir: string, profile: string, secret: IgSecret | null, warn?: Warn): void {
   const s = readSecrets(dataDir);

@@ -1,9 +1,9 @@
 import { ApiError, call, get } from '../api.ts';
-import { ltr, ltrText } from '../bidi.ts';
+import { ltr, ltrText, stepsEl } from '../bidi.ts';
 import { clear, h } from '../dom.ts';
 import { t, tf } from '../i18n.ts';
-import { button, confirmDialog, errorBox, errorText, field, FormErrors, loading, toast } from '../ui.ts';
-import type { IgAccountView, IgTestResult, ProfileEntry, YtAccountView, YtOverview } from '../../types.ts';
+import { button, confirmDialog, errorBox, errorText, field, FormErrors, loading, select, toast } from '../ui.ts';
+import type { IgAccountView, IgPick, IgTestResult, ProfileEntry, YtAccountView, YtOverview } from '../../types.ts';
 import { googleCard, QuotaView, youtubeBlock } from './youtube.ts';
 
 const DAY_MS = 86_400_000;
@@ -18,7 +18,18 @@ function row(label: string, value: HTMLElement | string): HTMLElement {
   return h('p', { class: 'field' }, h('span', { class: 'label' }, `${label}: `), value);
 }
 
+// The view of a profile with no Instagram token.
+export const emptyIg = (profile: string): IgAccountView => ({
+  profile, connected: false, username: '', userId: '', tokenTail: '', kind: null, host: '', clientBusinessId: '',
+  invalidSince: null, savedAt: null, expiresAt: null,
+});
+
+// Meta's own names for the two setups (English in every language, like the dashboard).
+const SETUP_NAME = { instagram: 'API setup with Instagram login', unified: 'API setup with Unified login' } as const;
+
 function expiry(v: IgAccountView): HTMLElement | string {
+  // Unified login: the expiry is chosen in the Meta configuration; the token alone cannot read it.
+  if (v.kind === 'unified') return t('accounts.expiresMeta');
   if (v.expiresAt) return ltr(dateText(v.expiresAt));
   if (!v.savedAt) return '';
   const expires = dateText(new Date(Date.parse(v.savedAt) + 60 * DAY_MS).toISOString());
@@ -33,6 +44,8 @@ function igStatus(v: IgAccountView): HTMLElement {
     v.invalidSince ? h('p', { class: 'form-error', role: 'alert' }, t('ig.tokenInvalid')) : null,
     row(t('accounts.user'), ltr(`@${v.username}`)),
     row(t('accounts.userId'), ltr(v.userId)),
+    v.kind ? row(t('accounts.kind'), ltr(`${SETUP_NAME[v.kind]} · ${v.host}`)) : null,
+    v.clientBusinessId ? row(t('accounts.business'), ltr(v.clientBusinessId)) : null,
     row(t('accounts.tokenTail'), ltr(v.tokenTail)),
     row(t('accounts.token'), expiry(v)));
 }
@@ -48,15 +61,37 @@ export function igBlock(id: string, view: IgAccountView, onChange?: () => void):
       type: 'password', class: 'input', autocomplete: 'off', spellcheck: 'false', dir: 'ltr',
     });
     const fail = (e: unknown) => errors.show(e);
-    const save = button(t('accounts.saveToken'), () => {
+    // A Unified login token may post to several accounts: the server answers { pick }, the user picks one,
+    // and the same token goes again with `account`. The token stays in this input; it never comes back.
+    const pickWrap = h('div', null);
+    const send = (account?: string) => {
       errors.clear();
-      call<IgAccountView>('PUT', path(id, 'token'), { token: input.value })
+      call<IgAccountView | IgPick>('PUT', path(id, 'token'), account ? { token: input.value, account } : { token: input.value })
         .then((next) => {
+          if ('pick' in next) {
+            showPick(next);
+            return;
+          }
           toast(t('accounts.tokenSaved'));
           render(next);
           onChange?.();
         })
         .catch(fail);
+    };
+    const showPick = (p: IgPick): void => {
+      clear(pickWrap);
+      const options = p.pick.map((a) => ({ value: a.id, label: `@${a.username} (${a.id})` }));
+      const current = p.pick.some((a) => a.id === v.userId) ? v.userId : p.pick[0].id;
+      const sel = select(options, current);
+      sel.dir = 'ltr';
+      pickWrap.append(
+        errors.add('account', field(t('accounts.pickAccount'), sel, t('accounts.pickHint'))).wrap,
+        h('p', { class: 'actions' }, button(t('accounts.saveToken'), () => send(sel.value), 'btn btn-primary')));
+      sel.focus();
+    };
+    const save = button(t('accounts.saveToken'), () => {
+      clear(pickWrap);
+      send();
     }, 'btn btn-primary');
     const test = button(t('accounts.test'), () => {
       errors.clear();
@@ -89,9 +124,10 @@ export function igBlock(id: string, view: IgAccountView, onChange?: () => void):
     const connect = h('button', { type: 'button', class: 'btn', disabled: true }, t('accounts.connect'));
     wrap.append(
       igStatus(v),
-      errors.add('token', field(t('accounts.igToken'), input, t('accounts.igTokenHint'))).wrap,
+      errors.add('token', field(t('accounts.igToken'), input, stepsEl(t('accounts.igTokenHint')))).wrap,
       box,
       h('p', { class: 'actions' }, save, test, disconnect),
+      pickWrap,
       h('p', { class: 'actions' }, connect, h('span', { class: 'hint' }, t('accounts.connectLater'))),
     );
   };
@@ -117,8 +153,7 @@ export async function accountsScreen(main: HTMLElement): Promise<void> {
   main.append(googleCard(yt, quota, () => { void accountsScreen(main); }));
   if (profiles.length === 0) main.append(h('p', { class: 'card' }, t('library.noProfiles')));
   for (const p of profiles) {
-    const ig = igs.find((x) => x.profile === p.id)
-      ?? { profile: p.id, connected: false, username: '', userId: '', tokenTail: '', invalidSince: null, savedAt: null, expiresAt: null };
+    const ig = igs.find((x) => x.profile === p.id) ?? emptyIg(p.id);
     const ytView = yt.profiles.find((x) => x.profile === p.id)
       ?? { profile: p.id, connected: false, channelId: '', channelTitle: '', invalidSince: null, savedAt: null };
     main.append(p.profile

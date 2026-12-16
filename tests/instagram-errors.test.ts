@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { igSecret } from '../src/config/secrets.ts';
+import { igSecret, type IgKind } from '../src/config/secrets.ts';
 import { AUTH_TEXT, Graph, GraphError, toGraphError } from '../src/platforms/graph.ts';
 import { video } from './helpers.ts';
 import { B } from './publish.helpers.ts';
 import { allOutput, captureConsole, igFixture, TOKEN } from './instagram.helpers.ts';
+
+const KINDS: IgKind[] = ['instagram', 'unified'];
 
 const REEL = { [B]: { files: { 'r.mp4': video(1080, 1920, 20) }, instagram: ['type: reel', 'caption: "x"'] } };
 
@@ -26,38 +28,40 @@ for (const final of ['ERROR', 'EXPIRED'] as const) {
   });
 }
 
-test('auth error 190 → the "paste a new token" text; the token is nowhere in the output', async (t) => {
-  const out = captureConsole(t);
-  const f = await igFixture(t, REEL);
-  f.graph.opts.errors.push({
-    match: /^POST .*\/media$/, times: 1,
-    error: { code: 190, type: 'OAuthException', message: `Error validating access token ${TOKEN}` },
+for (const kind of KINDS) {
+  test(`${kind}: auth error 190 → the "paste a new token" text; the token is nowhere in the output`, async (t) => {
+    const out = captureConsole(t);
+    const f = await igFixture(t, REEL, kind);
+    f.graph.opts.errors.push({
+      match: /^POST .*\/media$/, times: 1,
+      error: { code: 190, type: 'OAuthException', message: `Error validating access token ${f.token}` },
+    });
+    await f.post(B);
+    assert.equal(f.row(B)!.error, AUTH_TEXT);
+    assert.equal(f.row(B)!.state, 'pending');
+    assert.equal(f.row(B)!.attempts, 0, 'an auth error is not an attempt');
+    const text = allOutput(f, out);
+    assert.match(text, /paste a new token in Accounts/);
+    assert.ok(!text.includes(f.token));
   });
-  await f.post(B);
-  assert.equal(f.row(B)!.error, AUTH_TEXT);
-  assert.equal(f.row(B)!.state, 'pending');
-  assert.equal(f.row(B)!.attempts, 0, 'an auth error is not an attempt');
-  const text = allOutput(f, out);
-  assert.match(text, /paste a new token in Accounts/);
-  assert.ok(!text.includes(TOKEN));
-});
 
-test('rate limit → retryable error, back to pending; a token echoed by Meta is redacted', async (t) => {
-  const out = captureConsole(t);
-  const f = await igFixture(t, REEL);
-  f.graph.opts.errors.push({
-    match: /^POST .*\/media$/, times: 1,
-    error: { code: 4, message: `Application request limit reached (access_token=${TOKEN})` },
+  test(`${kind}: rate limit → retryable error, back to pending; a token echoed by Meta is redacted`, async (t) => {
+    const out = captureConsole(t);
+    const f = await igFixture(t, REEL, kind);
+    f.graph.opts.errors.push({
+      match: /^POST .*\/media$/, times: 1,
+      error: { code: 4, message: `Application request limit reached (access_token=${f.token}) for ${f.token}` },
+    });
+    await f.post(B);
+    const row = f.row(B)!;
+    assert.equal(row.state, 'pending');
+    assert.equal(row.attempts, 0, 'a rate limit is not an attempt');
+    assert.equal(igSecret(f.settings.paths.data, 'cooking')!.invalid_since ?? null, null, 'a rate limit does not mark the token');
+    assert.match(row.error ?? '', /^Instagram rate limit \(4\): Application request limit reached \(access_token=\[token\]\) for \[token\]$/);
+    assert.ok(!allOutput(f, out).includes(f.token));
+    assert.equal(f.tunnels.stopped, f.tunnels.opened, 'tunnel stopped after a failed start');
   });
-  await f.post(B);
-  const row = f.row(B)!;
-  assert.equal(row.state, 'pending');
-  assert.equal(row.attempts, 0, 'a rate limit is not an attempt');
-  assert.equal(igSecret(f.settings.paths.data, 'cooking')!.invalid_since ?? null, null, 'a rate limit does not mark the token');
-  assert.match(row.error ?? '', /^Instagram rate limit \(4\): Application request limit reached \(access_token=\[token\]\)$/);
-  assert.ok(!allOutput(f, out).includes(TOKEN));
-  assert.equal(f.tunnels.stopped, f.tunnels.opened, 'tunnel stopped after a failed start');
-});
+}
 
 test('limit reached (content_publishing_limit) → post now refused, nothing created', async (t) => {
   const f = await igFixture(t, REEL);
@@ -69,8 +73,14 @@ test('limit reached (content_publishing_limit) → post now refused, nothing cre
 test('error mapping: 190 auth, rate codes retryable, transient retryable, others not', () => {
   const auth = toGraphError({ code: 190, message: 'x' });
   assert.ok(auth.auth && !auth.retryable && auth.message === AUTH_TEXT && auth.hold === 'auth');
-  for (const code of [10, 200, 299]) assert.equal(toGraphError({ code, message: 'm' }).hold, 'auth', String(code));
-  for (const code of [4, 9, 17, 32, 613]) assert.equal(toGraphError({ code, message: 'm' }).hold, 'rate', String(code));
+  for (const code of [10, 200, 299, 3]) assert.equal(toGraphError({ code, message: 'm' }).hold, 'auth', String(code));
+  for (const code of [4, 9, 17, 32, 341, 368, 613]) assert.equal(toGraphError({ code, message: 'm' }).hold, 'rate', String(code));
+  // 102 (API session) = get a new token, like 190 (Graph API error handling guide).
+  const session = toGraphError({ code: 102, message: 'Session key invalid' });
+  assert.ok(session.auth && session.message === AUTH_TEXT && session.hold === 'auth');
+  assert.match(toGraphError({ code: 3, message: 'Application does not have the capability' }).message, /^Instagram permission missing \(3\)/);
+  // 100/33 (object missing or no permission) stays a counted error: it also answers for an unknown container.
+  assert.equal(toGraphError({ code: 100, error_subcode: 33, message: 'Unsupported request' }).hold, null);
   assert.equal(toGraphError({ code: 1, message: 'm' }).hold, null);
   for (const code of [4, 9, 17, 32, 613]) assert.ok(toGraphError({ code, message: 'm' }).retryable, String(code));
   assert.ok(toGraphError({ code: 1, message: 'm' }).retryable);

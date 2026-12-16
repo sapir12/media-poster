@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { Invalid } from '../config/fields.ts';
 import { redact } from '../config/redact.ts';
 import type { Probe } from '../media/probe.ts';
+import type { GraphBases } from '../platforms/graph.ts';
 import type { Deps } from '../publish/deps.ts';
 import { registerAccounts } from './accountsApi.ts';
 import { registerApi } from './api.ts';
@@ -41,7 +42,8 @@ export interface WebOptions {
   home: string;
   probe?: Probe;
   publish?: Partial<Deps>;
-  graphBase?: string;
+  // Tests only: a local fake Graph API per Instagram token kind.
+  graphBases?: GraphBases;
   // Tests only: a local fake for Google OAuth and the YouTube API.
   googleBase?: string;
   // Tests only: a local fake for the GitHub releases API.
@@ -50,7 +52,7 @@ export interface WebOptions {
 }
 
 export function createWebServer(opts: WebOptions): WebServer {
-  const ctx = createContext(opts.home, opts.probe, opts.publish, opts.graphBase);
+  const ctx = createContext(opts.home, opts.probe, opts.publish, opts.graphBases);
   ctx.googleBase = opts.googleBase;
   ctx.makeTestClip = opts.makeTestClip;
   ctx.githubBase = opts.githubBase;

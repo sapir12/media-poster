@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { Abort, type PlatformAdapter } from '../src/platforms/platform.ts';
 import { image, video } from './helpers.ts';
 import { A, B, C } from './publish.helpers.ts';
-import { igFixture, TOKEN, USER, type IgFixture } from './instagram.helpers.ts';
+import type { IgKind } from '../src/config/secrets.ts';
+import { igFixture, USER, type IgFixture } from './instagram.helpers.ts';
 
 const D = '2026-12-15_143005-04';
 
@@ -33,7 +34,8 @@ function assertPublished(f: IgFixture, id: string): void {
     assert.match(fetched.url, /\/pub\/[0-9a-f]{64}\/[A-Za-z0-9._-]+$/);
   }
   assert.equal(f.tunnels.stopped, f.tunnels.opened, 'tunnel stopped after the upload');
-  for (const r of f.graph.requests) assert.equal(r.auth, `Bearer ${TOKEN}`, 'token in the header, never in the URL');
+  for (const r of f.graph.requests) assert.equal(r.auth, `Bearer ${f.token}`, 'token in the header, never in the URL');
+  for (const r of f.graph.requests) assert.ok(r.path.startsWith('/v27.0/'), r.path);
 }
 
 // The container ID column at the moment of each Graph request.
@@ -42,53 +44,6 @@ function trackContainer(f: IgFixture, id: string): { path: string; container: st
   f.graph.onRequest = (r) => { if (r.method === 'POST') seen.push({ path: r.path, container: f.row(id)?.container_id ?? null }); };
   return seen;
 }
-
-test('image: one container with image_url + caption, publish, permalink', async (t) => {
-  const f = await igFixture(t, { [A]: GROUPS[A] });
-  const seen = trackContainer(f, A);
-  assert.deepEqual(await f.post(A), { status: 'done' });
-  assertPublished(f, A);
-  const [c] = creates(f);
-  assert.deepEqual(Object.keys(c.params).sort(), ['caption', 'image_url']);
-  assert.equal(c.params.caption, 'photo #one');
-  assert.equal(seen.at(-1)!.container, 'c1', 'container saved before media_publish');
-});
-
-test('reel: REELS with video_url, share_to_feed and thumb_offset', async (t) => {
-  const f = await igFixture(t, { [B]: GROUPS[B] });
-  await f.post(B);
-  assertPublished(f, B);
-  const [c] = creates(f);
-  assert.equal(c.params.media_type, 'REELS');
-  assert.match(c.params.video_url, /\/r\.ig\.mp4$/);
-  assert.equal(c.params.share_to_feed, 'false');
-  assert.equal(c.params.thumb_offset, '1500');
-  assert.equal(c.params.caption, 'reel #two');
-});
-
-test('story: STORIES with video_url and no caption', async (t) => {
-  const f = await igFixture(t, { [C]: GROUPS[C] });
-  await f.post(C);
-  assertPublished(f, C);
-  const [c] = creates(f);
-  assert.deepEqual(Object.keys(c.params).sort(), ['media_type', 'video_url']);
-  assert.equal(c.params.media_type, 'STORIES');
-});
-
-test('carousel: 3 children (2 images, 1 video), then the parent; each ID saved before the next call', async (t) => {
-  const f = await igFixture(t, { [D]: GROUPS[D] });
-  const seen = trackContainer(f, D);
-  await f.post(D);
-  assertPublished(f, D);
-  const c = creates(f);
-  assert.equal(c.length, 4);
-  assert.deepEqual(c[0].params, { is_carousel_item: 'true', image_url: c[0].params.image_url });
-  assert.equal(c[1].params.is_carousel_item, 'true');
-  assert.deepEqual({ ...c[2].params, video_url: '' }, { is_carousel_item: 'true', media_type: 'VIDEO', video_url: '' });
-  assert.deepEqual(c[3].params, { media_type: 'CAROUSEL', children: 'c1,c2,c3', caption: 'three' });
-  assert.deepEqual(seen.map((s) => s.container), [null, 'children:c1', 'children:c1,c2', 'children:c1,c2,c3', 'c4']);
-  assert.equal(f.graph.fetched.length, 3);
-});
 
 function crashAfterPublish(real: PlatformAdapter): PlatformAdapter {
   return {
@@ -103,42 +58,92 @@ function crashAfterPublish(real: PlatformAdapter): PlatformAdapter {
   };
 }
 
-test('crash after media_publish, before record → next run finds the post; one media_publish in total', async (t) => {
-  const f = await igFixture(t, { [B]: GROUPS[B] });
-  f.deps.adapters = (p, profile) => {
-    const a = f.real(p, profile);
-    return a && crashAfterPublish(a);
-  };
-  await assert.rejects(f.post(B), Abort);
-  assert.equal(f.row(B)!.state, 'processing');
-  assert.ok(f.row(B)!.publish_sent_at);
-  f.deps.adapters = f.real;
-  f.clock.t += 60_000;
-  await f.run();
-  assert.equal(f.row(B)!.state, 'published');
-  assert.equal(f.row(B)!.remote_id, f.graph.media[0].id);
-  assert.equal(f.graph.publishCalls, 1);
-});
-
-test('answer to media_publish lost → next run finds the post; one media_publish in total', async (t) => {
-  const f = await igFixture(t, { [C]: GROUPS[C] });
-  f.graph.opts.dropAfterPublish = 1;
-  await f.post(C);
-  assert.equal(f.row(C)!.state, 'processing');
-  f.clock.t += 60_000;
-  await f.run();
-  assert.equal(f.row(C)!.state, 'published');
-  assert.equal(f.row(C)!.remote_id, f.graph.stories[0].id);
-  assert.equal(f.graph.publishCalls, 1);
-});
-
-test('a carousel stopped between children → recover restarts; no child is ever published', async (t) => {
-  const f = await igFixture(t, { [D]: GROUPS[D] });
-  const real = f.real('instagram', 'cooking')!;
-  const r = await real.recover({
-    profile: 'cooking', groupId: D, platform: 'instagram', account: USER, dir: '', containerId: 'children:c1,c2',
-    config: { version: 1, profile: 'cooking', group: D, platform: 'instagram', type: 'carousel', items: [] },
+// Both token kinds run the same flow (DESIGN §9, §9.1): only the host and the token differ.
+for (const kind of ['instagram', 'unified'] as IgKind[]) {
+  test(`${kind}: image: one container with image_url + caption, publish, permalink`, async (t) => {
+    const f = await igFixture(t, { [A]: GROUPS[A] }, kind);
+    const seen = trackContainer(f, A);
+    assert.deepEqual(await f.post(A), { status: 'done' });
+    assertPublished(f, A);
+    const [c] = creates(f);
+    assert.deepEqual(Object.keys(c.params).sort(), ['caption', 'image_url']);
+    assert.equal(c.params.caption, 'photo #one');
+    assert.equal(seen.at(-1)!.container, 'c1', 'container saved before media_publish');
   });
-  assert.equal(r.kind, 'restart');
-  assert.equal(f.graph.publishCalls, 0);
-});
+
+  test(`${kind}: reel: REELS with video_url, share_to_feed and thumb_offset`, async (t) => {
+    const f = await igFixture(t, { [B]: GROUPS[B] }, kind);
+    await f.post(B);
+    assertPublished(f, B);
+    const [c] = creates(f);
+    assert.equal(c.params.media_type, 'REELS');
+    assert.match(c.params.video_url, /\/r\.ig\.mp4$/);
+    assert.equal(c.params.share_to_feed, 'false');
+    assert.equal(c.params.thumb_offset, '1500');
+    assert.equal(c.params.caption, 'reel #two');
+  });
+
+  test(`${kind}: story: STORIES with video_url and no caption`, async (t) => {
+    const f = await igFixture(t, { [C]: GROUPS[C] }, kind);
+    await f.post(C);
+    assertPublished(f, C);
+    const [c] = creates(f);
+    assert.deepEqual(Object.keys(c.params).sort(), ['media_type', 'video_url']);
+    assert.equal(c.params.media_type, 'STORIES');
+  });
+
+  test(`${kind}: carousel: 3 children (2 images, 1 video), then the parent; each ID saved before the next call`, async (t) => {
+    const f = await igFixture(t, { [D]: GROUPS[D] }, kind);
+    const seen = trackContainer(f, D);
+    await f.post(D);
+    assertPublished(f, D);
+    const c = creates(f);
+    assert.equal(c.length, 4);
+    assert.deepEqual(c[0].params, { is_carousel_item: 'true', image_url: c[0].params.image_url });
+    assert.equal(c[1].params.is_carousel_item, 'true');
+    assert.deepEqual({ ...c[2].params, video_url: '' }, { is_carousel_item: 'true', media_type: 'VIDEO', video_url: '' });
+    assert.deepEqual(c[3].params, { media_type: 'CAROUSEL', children: 'c1,c2,c3', caption: 'three' });
+    assert.deepEqual(seen.map((s) => s.container), [null, 'children:c1', 'children:c1,c2', 'children:c1,c2,c3', 'c4']);
+    assert.equal(f.graph.fetched.length, 3);
+  });
+
+  test(`${kind}: crash after media_publish, before record → next run finds the post; one media_publish in total`, async (t) => {
+    const f = await igFixture(t, { [B]: GROUPS[B] }, kind);
+    f.deps.adapters = (p, profile) => {
+      const a = f.real(p, profile);
+      return a && crashAfterPublish(a);
+    };
+    await assert.rejects(f.post(B), Abort);
+    assert.equal(f.row(B)!.state, 'processing');
+    assert.ok(f.row(B)!.publish_sent_at);
+    f.deps.adapters = f.real;
+    f.clock.t += 60_000;
+    await f.run();
+    assert.equal(f.row(B)!.state, 'published');
+    assert.equal(f.row(B)!.remote_id, f.graph.media[0].id);
+    assert.equal(f.graph.publishCalls, 1);
+  });
+
+  test(`${kind}: answer to media_publish lost → next run finds the post; one media_publish in total`, async (t) => {
+    const f = await igFixture(t, { [C]: GROUPS[C] }, kind);
+    f.graph.opts.dropAfterPublish = 1;
+    await f.post(C);
+    assert.equal(f.row(C)!.state, 'processing');
+    f.clock.t += 60_000;
+    await f.run();
+    assert.equal(f.row(C)!.state, 'published');
+    assert.equal(f.row(C)!.remote_id, f.graph.stories[0].id);
+    assert.equal(f.graph.publishCalls, 1);
+  });
+
+  test(`${kind}: a carousel stopped between children → recover restarts; no child is ever published`, async (t) => {
+    const f = await igFixture(t, { [D]: GROUPS[D] }, kind);
+    const real = f.real('instagram', 'cooking')!;
+    const r = await real.recover({
+      profile: 'cooking', groupId: D, platform: 'instagram', account: USER, dir: '', containerId: 'children:c1,c2',
+      config: { version: 1, profile: 'cooking', group: D, platform: 'instagram', type: 'carousel', items: [] },
+    });
+    assert.equal(r.kind, 'restart');
+    assert.equal(f.graph.publishCalls, 0);
+  });
+}

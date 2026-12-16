@@ -357,7 +357,7 @@ Every state change and slot decision is a row in `event` (English text; the UI t
 - Instagram: `container_id` is saved before `media_publish`. Recovery reads the container `status_code`:
   `PUBLISHED` → find the media ID in `GET /{ig-user-id}/media?fields=id,caption,timestamp,permalink` (stories: `/{ig-user-id}/stories`, which `/media` does not list; latest 25, same caption, timestamp ≥ `publish_sent_at` − 2 min, oldest match) → `published`; not found → the row stays, the next run asks again · `FINISHED` → call `media_publish` · `IN_PROGRESS` → keep polling · `ERROR`/`EXPIRED` → error.
   `media_publish` is never called twice for one container. The adapter reads the container status right before `media_publish`; `PUBLISHED` → look up the post instead. Network errors: one retry after 2 s for GET calls only; a POST (`media`, `media_publish`) is never repeated inside the adapter.
-- Instagram errors: code 190 → "Instagram token invalid or expired — paste a new token in Accounts"; codes 10 and 200–299 → "Instagram permission missing (…) — paste a new token in Accounts" (both `auth`, not counted). Codes 4, 9 (incl. 2207042 publishing limit), 17, 32, 613, 80002 → "Instagram rate limit (…)" (`rate`, not counted). `is_transient` or codes 1, 2, −1, −2 → "Instagram temporary error (…)" and all other errors: attempts + 1 (§9 step 9).
+- Instagram errors (both hosts, §14.1): codes 190 and 102 → "Instagram token invalid or expired — paste a new token in Accounts"; codes 3, 10 and 200–299 → "Instagram permission missing (…) — paste a new token in Accounts" (both `auth`, not counted). Codes 4, 9 (incl. 2207042 publishing limit), 17, 32, 341, 368, 613, 80002 → "Instagram rate limit (…)" (`rate`, not counted). `is_transient` or codes 1, 2, −1, −2 → "Instagram temporary error (…)" and all other errors: attempts + 1 (§9 step 9).
 - YouTube: one upload session makes at most one video, and only the final chunk can complete it. So a second video can only come from a second session; a new session is made only after a `restart` (or a counted error, which clears `container_id`). Recovery sends `PUT <session URI>` with `Content-Range: bytes */<size>`:
   - `200`/`201` → the upload is complete (Google: a finished session answers the status query like the original completion answer); video ID in the body → `published` (thumbnail set now if it was not).
   - `308` → the upload is not complete; `Range: bytes=0-N` = bytes held. No video exists for this session. Without `publish_sent_at` → `resume` (§9 step 1: `processing`, poll sends the rest). **With** `publish_sent_at` → `resume` with `noPostYet`: the run calls `publish` again, which sends the missing bytes to the same session. This is the one case where publish runs twice for one container. It is safe because the second call continues the same session instead of making a new one: if the final bytes did arrive, the status query answers 200/201 and nothing is sent; if not, the session still has no video and finishing it makes exactly one.
@@ -572,27 +572,57 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 
 ### 14.1 Instagram
 
+Two Meta setups give a token this app can use. New Meta apps offer only the first (seen in the App Dashboard, Dec 2026); the second keeps working for apps that have it (§18).
+
+| Setup (dashboard name) | Token | Host | Permissions | `kind` |
+|---|---|---|---|---|
+| **API setup with Unified login** | Business Integration System User access token (dashboard: "System-user access token (SUAT)"), starts `EAA` | `graph.facebook.com` | `instagram_basic`, `instagram_content_publish` | `unified` |
+| API setup with Instagram login (older apps) | Instagram User token, starts `IG` | `graph.instagram.com` | `instagram_business_basic`, `instagram_business_content_publish` | `instagram` |
+
+Both hosts take the same paths, version `v27.0`, the Instagram account ID in the path, and the same error format, so the adapter (§9, §9.1) is one code path; only the base URL differs (`GRAPH_HOSTS` in `platforms/graph.ts`, chosen by `kind`).
+
+Unified login, one time per Meta app:
+
 1. Each Instagram account → Business or Creator (Instagram app → Settings → Account type).
-2. Meta developer app → product "Instagram API" (Instagram Login). Permissions: `instagram_business_basic`, `instagram_business_content_publish`.
-3. App stays in development mode. App roles → add each account as **Instagram Tester** → accept the invite in Instagram. Own accounts need no app review.
-4. Token:
-   - Tunnel `quick`: Meta app dashboard → Instagram API setup → **Generate token** for the account → paste into **Accounts** → **Save token**. The server calls `GET /me?fields=user_id,username`, saves token + user ID + username in `data/secrets.json` and writes `instagram.account` in `profile.yaml`. (Instagram OAuth needs a fixed https redirect; a quick tunnel address changes every time.)
-   - Tunnel `named`: **Connect** button, OAuth redirect `https://<domain>/oauth/instagram/callback`. Not built yet: the button is shown disabled.
-   - **Disconnect** removes the token. `instagram.account` stays in `profile.yaml`; the Instagram queue shows "no token" until a token is pasted again.
-5. Tokens last 60 days. `refresh-tokens` (daily) refreshes every token saved or refreshed ≥ 24 h ago (Meta refuses younger ones) and stores the new expiry. **Accounts** shows username, user ID, the last 4 token characters and the expiry: "about 60 days from <saved date>" for a pasted token, the exact date after the first refresh.
-6. **Test connection** (= **Check**): `content_publishing_limit` call succeeds; shows posts used / allowed in 24 h.
+2. Business portfolio at business.facebook.com. Meta shows **API setup with Unified login** only for apps owned by a portfolio.
+3. Meta app: developers.facebook.com → Create app → use case **Manage messaging & content on Instagram** → owned by that portfolio. The app stays in Development mode.
+4. Use cases → Customize → **API setup with Unified login** → **Create new configuration** → Edit permissions: `instagram_basic`, `instagram_content_publish` and any Meta marks required (the get-started page lists `instagram_manage_messages` as required); remove the rest → token expiry: the longest (Never is the default for system-user tokens) → Use this configuration → Redirect URL: any https address (Meta requires one; this app does not use the login button) → Save.
+5. **Generate access tokens** → **Add account** → the Instagram account becomes an **Instagram Tester** → accept on instagram.com: Settings → Website permissions → Apps and websites → Tester Invites. People with a role on the app need no App Review (Standard Access).
+6. **Generate token** → log in → copy (Meta shows it once) → **Accounts** → paste → **Save token** → **Test connection**.
+
+**Save token** (`PUT /api/profiles/<id>/instagram/token`, body `{ token, account? }`; `igDetect` in `platforms/igAccount.ts`):
+
+- Kind: a token starting with `IG` goes to graph.instagram.com first, any other to graph.facebook.com first. When that host refuses the token (code 190 or 102), the other host is tried; both refuse → the first host's error (400 `igAuth`). Network, 5xx and rate errors do not fall back (502 `instagram`).
+- graph.facebook.com: `GET /me?fields=client_business_id` (`/me` is the system user; code 100 "nonexisting field" = a Facebook user or Page token → 400 `igKind`) → `GET /me/assigned_instagram_accounts?fields=id,username` (pages followed by the `after` cursor, max 10). No account → 400 `igNoAccount`. One → saved. Several and no `account` → answer `{ pick: [{ id, username }] }`, nothing saved; Accounts shows a select (current account preselected) and sends the same token again with `account`; an ID not in the list → 400 `igAccount`.
+- graph.instagram.com: `GET /me?fields=user_id,username`; `user_id` is the account ID.
+- Saved in `data/secrets.json`: token, `kind`, `host`, `user_id` (= Instagram account ID), `username`, `client_business_id` (unified only), `saved_at`; `instagram.account` in `profile.yaml`. The token never goes back to the browser: the pick list carries IDs and usernames only, and the page keeps the pasted token in its input.
+- Tunnel `named`: **Connect** button (login button flow). Not built yet: the button is shown disabled. For Unified login it would need the app secret (code exchange), which this app does not store.
+- **Disconnect** removes the token. `instagram.account` stays in `profile.yaml`; the Instagram queue shows "no token" until a token is pasted again.
+
+Expiry and refresh:
+
+- `instagram`: tokens last 60 days. `refresh-tokens` (daily) refreshes every token saved or refreshed ≥ 24 h ago (Meta refuses younger ones) and stores the new expiry. **Accounts** shows "about 60 days from <saved date>" for a pasted token, the exact date after the first refresh.
+- `unified`: the expiry is chosen in the configuration (system-user tokens default to never). `refresh-tokens` skips these tokens (line "token refresh skipped: Unified login token (expiry set in your Meta configuration)", no event, no call): Meta's token management API needs `appsecret_proof` and `debug_token` needs an app token, both from the app secret, which this app does not store. **Accounts** shows "set in your Meta configuration". When the token ends (expiry, app removed from the portfolio, account moved to another portfolio), Meta answers 190 → auth hold (§9 step 9) → generate and paste a new token.
+- **Accounts** shows username, account ID, setup and host, business portfolio ID (unified), the last 4 token characters and the expiry.
+- **Test connection** (= **Check**): `content_publishing_limit` on the token's host succeeds; shows posts used / allowed in 24 h.
 
 `data/secrets.json`:
 
 ```json
-{ "version": 1, "profiles": { "cooking": { "instagram": {
-  "token": "…", "user_id": "17841400000000000", "username": "cook", "saved_at": "2026-12-15T10:00:00.000Z", "expires_at": null } } } }
+{ "version": 1, "profiles": {
+  "cooking": { "instagram": {
+    "token": "EAA…", "kind": "unified", "host": "graph.facebook.com", "user_id": "17841400000000000", "username": "cook",
+    "client_business_id": "…", "saved_at": "2026-12-16T10:00:00.000Z", "expires_at": null } },
+  "travel": { "instagram": {
+    "token": "IGAA…", "kind": "instagram", "host": "graph.instagram.com", "user_id": "17841400000000001", "username": "trips",
+    "saved_at": "2026-12-15T10:00:00.000Z", "expires_at": null } } } }
 ```
 
+- No `kind` (files written before Unified login support) = `instagram`. Requests use the host of `kind`; `host` is for people reading the file.
 - Written to a temp file (mode 0600 where the OS supports it) and renamed. Then on Windows: `icacls <file> /inheritance:r /grant:r <USERDOMAIN>\<USERNAME>:F` (no shell). Result: the user has full access, nothing is inherited. When the writing process runs elevated (e.g. a CI runner), the file also keeps `SYSTEM` and `BUILTIN\Administrators` with full access from the token's default DACL; both can read any file anyway, and the tasks run non-elevated (`tests/secrets.test.ts` checks by SID: current user F; S-1-5-18 and S-1-5-32-544 allowed; any other principal fails). If it fails: a `warn` event "secrets.json: could not limit access to your Windows user (icacls: …)" and the write still counts.
 - `invalid_since`: set on a token/permission error (§9 step 9); the Instagram queue is skipped until it is cleared.
-- Never sent to the browser. Tokens are removed (`[token]`) from every error text, event row, console line and post `error` (`src/config/redact.ts`).
-- Graph calls send the token in `Authorization: Bearer`, never in a URL, except `refresh_access_token`, which takes it as the `access_token` query parameter (only form in Meta's reference).
+- Never sent to the browser. Tokens are removed (`[token]`) from every error text, event row, console line and post `error` (`src/config/redact.ts`): every saved token, plus `EAA…`, `IGAA…`, `IGQV…` forms anywhere in a text, `access_token=` / `input_token=` and `Bearer …`.
+- Graph calls on both hosts send the token in `Authorization: Bearer`, never in a URL, except `refresh_access_token` (graph.instagram.com only), which takes it as the `access_token` query parameter (only form in Meta's reference).
 
 ### 14.2 YouTube
 
@@ -619,16 +649,18 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 
 ### 14.3 Setup page
 
-`#/setup` (`client/screens/setup.ts`). No server code of its own: it reads `GET /api/profiles`, `/api/accounts/instagram`, `/api/youtube`, `/api/version` and embeds the Accounts parts (Instagram token block per profile, Google client card, YouTube block per profile), so Save, Connect, Test and Disconnect are the same calls as on Accounts. Steps are rendered part by part between the arrows, each part isolated in the page direction (a plain he/ar string would reverse adjacent English UI names).
+`#/setup` (`client/screens/setup.ts`). No server code of its own: it reads `GET /api/profiles`, `/api/accounts/instagram`, `/api/youtube`, `/api/version` and embeds the Accounts parts (Instagram token block per profile, Google client card, YouTube block per profile), so Save, Connect, Test and Disconnect are the same calls as on Accounts. Steps are rendered part by part between the arrows, each part isolated in the page direction (`stepsEl` in `client/bidi.ts`; a plain he/ar string would reverse adjacent English UI names). The Accounts token hint uses the same helper.
 
 | # | Item | Links | Field | Done when | Check |
 |---|---|---|---|---|---|
 | Start 1 | Create a profile | Settings page | — | ≥ 1 profile | reload |
 | IG 1 | Professional account | help.instagram.com/502981923235522 | — | a saved token works (else "not checked") | Test connection of every saved token |
-| IG 2 | Meta app (Create app → Other → Business → Instagram → Set up) | developers.facebook.com/apps | — | same | same |
-| IG 3 | Instagram tester (App roles → Roles → Instagram Tester; accept at instagram.com/accounts/manage_access) | both | — | same | same |
-| IG 4 | Token per profile (API setup with Instagram login → Generate access tokens) | developers.facebook.com/apps | token per profile | every profile has a token | reload |
-| IG 5 | Check Instagram | — | — | every saved token works | Test connection of every saved token |
+| IG 2 | Business portfolio | business.facebook.com | — | same | same |
+| IG 3 | Meta app (Create app → use case Manage messaging & content on Instagram → business portfolio) | developers.facebook.com/apps | — | same | same |
+| IG 4 | Configuration (Use cases → Customize → API setup with Unified login → Create new configuration: `instagram_basic`, `instagram_content_publish` + required; expiry Never; any https Redirect URL) | developers.facebook.com/apps | — | same | same |
+| IG 5 | Instagram tester (Generate access tokens → Add account; accept at instagram.com Settings → Website permissions → Apps and websites → Tester Invites) | developers.facebook.com/apps, instagram.com/accounts/manage_access | — | same | same |
+| IG 6 | Token per profile (Generate token → paste → Save token; several accounts → pick one). Note: an older app's Instagram login token works too | developers.facebook.com/apps | token per profile (+ account select) | every profile has a token | reload |
+| IG 7 | Check Instagram | — | — | every saved token works | Test connection of every saved token |
 | YT 1 | Project + YouTube Data API v3 enabled | projectcreate, API library | — | a connected channel works | `channels.list` per connected profile |
 | YT 2 | Privacy policy (`privacy-template.md`, published e.g. on GitHub Pages) | template on GitHub, pages.github.com | — | never checkable here: "not checked" | none |
 | YT 3 | Consent screen: Branding (name, email, home page, privacy URL), Data access (2 scopes), Audience External → Publish app → In production | auth/branding, auth/scopes, auth/audience | — | a connection saved ≥ 7 days ago still works (Testing would have ended it) | `channels.list` |
@@ -649,9 +681,9 @@ media-poster/              ← repo root
     publish/              slots, queue, state machine, recovery
     platforms/
       platform.ts         interface below
-      graph.ts            graph.instagram.com client, error mapping
+      graph.ts            Graph client for graph.instagram.com and graph.facebook.com (host per token kind), error mapping
       instagram.ts        adapter; igMedia.ts: container params, post lookup
-      igAccount.ts        /me, content_publishing_limit, refresh_access_token
+      igAccount.ts        token kind detection (/me, assigned_instagram_accounts), content_publishing_limit, refresh_access_token
       refresh.ts          refresh-tokens
       google.ts           OAuth (PKCE, code exchange, refresh), authorized calls, error mapping, channels/playlistItems
       youtube.ts          adapter: resumable upload, thumbnail, recovery, test upload
@@ -709,7 +741,7 @@ Before go-live: **Test connection** per account; `publish --dry-run`.
 1. `store`, `plan`, `media/fit` + tests. No network.
 2. UI: login, Library, wizard, Settings, Accounts (no connect yet).
 3. `publish` with `fake.ts` + recovery tests.
-4. Instagram: connect, `/pub`, adapter.
+4. Instagram: connect, `/pub`, adapter. Later (16 Dec 2026): Unified login tokens on graph.facebook.com next to Instagram login tokens (§14.1); tested against local fakes of both hosts only.
 5. YouTube: connect, adapter, test channel (private uploads). Done; tested against a local fake Google only.
 6. Setup page (§14), `install.ps1`, `uninstall.ps1`, CI + release workflows (§19). Test the install in a second, clean Windows user account on this PC. Built: Setup page, first-run page, version check, privacy template, pack/install/uninstall scripts, workflows; tested with dry runs and temp-root installs only. The real install in a second account is still to do.
 7. Optional: YouTube audit, only for more quota than the default (§14.2 item 6).
@@ -751,7 +783,7 @@ Checked in step 5 (15 Dec 2026), from Google's docs:
 - [x] Refresh token expiry ([OAuth 2.0 overview](https://developers.google.com/identity/protocols/oauth2)): external + **Testing** → 7 days; otherwise until revoked, unused 6 months, or past 100 tokens per account per client.
 - [x] Shorts ([YouTube Help](https://support.google.com/youtube/answer/15424877)): square or vertical, up to 3 minutes (uploads after 15 Oct 2024). No API field.
 - [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test.
-- [ ] Meta dashboard **Generate token** (Instagram Login, tester account) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
+- [ ] Meta dashboard **Generate token** (Instagram Login, tester account; older apps only) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
 Checked in step 6 (16 Dec 2026):
 
 - [x] `conhost.exe --headless "<node.exe>" …` on this PC (Windows 11, build 26300): the node child runs, neither conhost nor node has a window (`MainWindowHandle` 0), conhost lives as long as the child (so IgnoreNew works). conhost's exit code is **always 0**, also when node exits 7: Task Scheduler's "last run result" and restart-on-failure cannot see a node crash. Not tried on Windows 10. (The budget site uses a `.vbs` file; VBScript is being removed from Windows, so the shared installer does not use it.)
@@ -762,12 +794,29 @@ Checked in step 6 (16 Dec 2026):
 - [x] Unverified apps with sensitive scopes: 100 new users per project, for the project's lifetime (same FAQ). One owner = far below.
 - [ ] Not stated: whether `youtube.upload` / `youtube.readonly` count as sensitive (they show as such in the console; check at the real setup).
 - [ ] **Publish app (In production) may be blocked.** Two Google developer forum threads (Oct 2026, [1](https://discuss.google.dev/t/private-use-desktop-oauth-app-cannot-leave-testing-publish-app-disabled/406968), [2](https://discuss.google.dev/t/publish-app-disabled-for-a-personal-use-desktop-oauth-app-despite-saved-valid-branding-settings/406258)) report "Publish app" disabled for personal Desktop clients until Branding is "complete", no answer yet. Likely needs home page + privacy policy URL + an authorized domain the owner can verify (GitHub Pages `<user>.github.io` can be verified in Search Console; Google Sites cannot). In Testing, refresh tokens end after 7 days, so this decides whether YouTube runs unattended. Setup YT 3 shows done only when a connection still works after 7 days.
-- [x] Meta app creation ([doc](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/create-a-meta-app-with-instagram)): Create App → use case Other → type Business → name + email; Instagram → Set up adds "API setup with Instagram login"; accounts are managed under App Roles → Roles. Tester invite accepted at instagram.com/accounts/manage_access (third-party guides; not on Meta's page).
+- [x] Meta app creation, Instagram login (new apps no longer get this setup; see the Unified login block below) ([doc](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/create-a-meta-app-with-instagram)): Create App → use case Other → type Business → name + email; Instagram → Set up adds "API setup with Instagram login"; accounts are managed under App Roles → Roles. Tester invite accepted at instagram.com/accounts/manage_access (third-party guides; not on Meta's page).
 - [x] GitHub runner `windows-latest` = Windows Server 2025 image ([readme](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md), image 20261207): no ffmpeg, Node 22.23, Chocolatey 2.7, gh 2.106, PowerShell 7.6. ffmpeg via Chocolatey `ffmpeg` 9.1.0 ([package](https://community.chocolatey.org/packages/ffmpeg), gyan.dev essentials build). `actions/checkout@v6`, `actions/setup-node@v6` (current majors).
 - [x] `GET https://api.github.com/repos/sapir12/media-poster/releases/latest` answers 404 while there is no release (seen from the temp install).
 - [ ] winget IDs `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`: which ask for admin (Node and cloudflared are MSI, likely per-machine). `OpenJS.NodeJS.LTS` is Node 24 now: `--experimental-strip-types` there is accepted (type stripping is on by default); not tried. Real install test.
 - [ ] Does Task Scheduler pass a `PATH` changed by winget to tasks before the next logon? Not needed any more (`--path`), not tested.
 - [ ] Console URL `console.cloud.google.com/auth/scopes` (Data access page) not confirmed; the other Google Auth Platform URLs are from Google's help pages.
+
+Checked 16 Dec 2026 (Instagram API with Unified login; overview and authentication pages marked updated 13 Oct 2026, get started 27 Oct 2026):
+
+- [x] New Meta apps (App Dashboard, Dec 2026) offer **API setup with Unified login** and Facebook login, no longer **API setup with Instagram login**. The [overview](https://developers.facebook.com/documentation/instagram-platform/overview) lists Unified login for "new integrations" and Instagram login for "existing Instagram Login integrations"; the [migration page](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/migration) announces no retirement date for existing setups. So both kinds are supported (§14.1).
+- [x] Unified login ([overview](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login), [eligibility](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/eligibility-and-troubleshooting)): host `graph.facebook.com`; token "Business Integration System User Access Token" (dashboard: "System-user access token (SUAT)"); the app must be owned by a business portfolio (without one the **API setup with Unified login** tab does not appear); no Facebook Page needed.
+- [x] Dashboard steps ([get started](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started)): app with use case "Manage messaging & content on Instagram", owned by a business portfolio; Use cases → Manage messaging & content on Instagram → Customize → API setup with Unified login; **Create new configuration** (default permissions `instagram_basic`, `instagram_manage_messages` (both marked required), `instagram_manage_comments`, `instagram_content_publish`, `ads_management`, `ads_read`; **Edit permissions** changes them); **Use this configuration**; Redirect URL (HTTPS) → Save; **Generate access tokens** (Development mode) → **Add account** → Instagram Tester invite → accept on Instagram web: Settings > Website permissions > Apps and websites > Tester Invites → **Generate token**, shown once. Test users are not supported; an Instagram professional account is.
+- [x] `GET /v27.0/me?fields=client_business_id` → `{ client_business_id, id }`; with this token `/me` is the system user. `GET /v27.0/me/assigned_instagram_accounts?fields=id,username` (needs `instagram_basic`) → `data[]` of `{ id, username }` + `paging.cursors`; each `id` is the account ID for request paths; one token covers every shared account ([get started](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/get-started), [authentication](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication)).
+- [x] Permissions for publishing with Unified login: `instagram_basic`, `instagram_content_publish` ([content publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing), [IG Container](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-container), [content_publishing_limit](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit)). `instagram_business_*` map to `instagram_*` ([permissions](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/permissions)); saving the configuration gives Standard Access for people with a role on the app.
+- [x] Same publishing endpoints on `graph.facebook.com`, `v27.0` ([IG User media](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media), [media_publish](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/media_publish), [stories](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-user/stories), [IG Container](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/ig-container)): `POST /{ig-id}/media` (`image_url` JPEG ≤ 8 MB, `video_url`, `media_type` `REELS` | `STORIES` | `CAROUSEL`, `is_carousel_item`, `children` ≤ 20, `caption` not on carousel children, `share_to_feed`, `thumb_offset`); `POST /{ig-id}/media_publish` with `creation_id` → `id`; container `status_code` `IN_PROGRESS` | `FINISHED` | `PUBLISHED` | `ERROR` | `EXPIRED` (24 h), `status` = error subcode; `/{ig-id}/media` does not list stories → `/{ig-id}/stories`; `content_publishing_limit` → `quota_usage`, `config.quota_total` (50), `quota_duration` 86400. The content publishing page shows `Authorization: Bearer <ACCESS_TOKEN>` for `https://<HOST_URL>/<LATEST_API_VERSION>/<IG_ID>/media`; the reference pages show the `access_token` parameter. We use the header on both hosts.
+- [x] Expiry ([Facebook Login for Business](https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business), [authentication](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication)): chosen in the configuration, shown in its preview; system-user tokens "default to never expire". The token management API (`POST /<client_business_id>/system_user_access_tokens`, optional `set_token_expires_in_60_days`) needs `appsecret_proof` and `business_management` → not used. [`debug_token`](https://developers.facebook.com/docs/graph-api/reference/debug_token) needs an app token or an app developer's user token → the expiry cannot be read with the token alone; Accounts says "set in your Meta configuration". A token stops working when the client removes the app from the portfolio or moves the account to another portfolio; Meta: stop retrying and connect again (= our auth hold, §9 step 9).
+- [x] Error codes ([Graph API error handling](https://developers.facebook.com/docs/graph-api/guides/error-handling)): 190 and 102 (API session) → get a new token; 3 (API method) → capability or permission; 10 and 200–299 → permission; 4, 17, 341 → throttling; 368 → temporarily blocked, wait. Added to the mapping for both hosts: 102 (token), 3 (permission), 341 and 368 (rate). The [Instagram error codes](https://developers.facebook.com/documentation/instagram-platform/instagram-graph-api/reference/error-codes) page lists nothing specific to system-user tokens; [eligibility](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/eligibility-and-troubleshooting) lists `(#10)` "instagram account type is not business or creator" (already `auth`).
+- [ ] Not stated: which error `graph.facebook.com` gives for an Instagram User token, and `graph.instagram.com` for a system-user token. Assumed 190 ("Cannot parse access token"); kind detection falls back only on 190/102 and tries `IG…` tokens on graph.instagram.com first. First live test.
+- [ ] Not stated: whether system-user tokens need `appsecret_proof` on the content endpoints. [Secure requests](https://developers.facebook.com/docs/graph-api/guides/secure-requests) ties it to the app's **Require App Secret** switch (App settings → Advanced) and gives no default. We send none; if Meta asks for it, turn that switch off. First live test.
+- [ ] Not stated: the expiry choices in the configuration (only "the configuration preview shows it"). Setup says "Never (or the longest)".
+- [ ] Get started lists an HTTPS webhook endpoint as a prerequisite; this app uses no webhooks. Whether **Generate token** works without one: first live setup.
+- [ ] Code 100 subcode 33 ("object does not exist or missing permissions"), likely when an account is no longer shared with the system user, stays a counted error: Meta also uses it for unknown container IDs.
+- [ ] Publish limit: `content_publishing_limit` page says 50 per 24 h, the content publishing page says 100. Read at runtime either way.
 
 ## 19. Install and share
 

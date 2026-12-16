@@ -1,14 +1,25 @@
-// Instagram API with Instagram Login: graph.instagram.com. The token goes in the Authorization header,
-// never in a URL, except for refresh_access_token, which takes it as a query parameter only.
+// Graph API client for both Instagram setups (DESIGN §14.1): Instagram login tokens on graph.instagram.com,
+// Unified login (system-user) tokens on graph.facebook.com. Same paths and error format on both.
+// The token goes in the Authorization header, never in a URL, except for refresh_access_token
+// (graph.instagram.com only), which takes it as a query parameter only.
 import { redact } from '../config/redact.ts';
+import type { IgKind } from '../config/secrets.ts';
 import type { Hold } from './platform.ts';
 
 export const GRAPH_VERSION = 'v27.0';
-export const GRAPH_BASE = 'https://graph.instagram.com';
+export const GRAPH_HOSTS: Record<IgKind, string> = { instagram: 'graph.instagram.com', unified: 'graph.facebook.com' };
+export const GRAPH_BASE = `https://${GRAPH_HOSTS.instagram}`;
+// Base URL per token kind. Tests pass a local fake per kind; no setting or env var.
+export type GraphBases = Partial<Record<IgKind, string>>;
+export const graphBaseOf = (kind: IgKind, bases?: GraphBases): string => bases?.[kind] ?? `https://${GRAPH_HOSTS[kind]}`;
 export const AUTH_TEXT = 'Instagram token invalid or expired — paste a new token in Accounts';
 export const INVALID_TEXT = 'Instagram token invalid — paste a new token in Accounts';
 
-const RATE_CODES = new Set([4, 9, 17, 32, 613, 80002]);
+// Graph API error handling guide: 190 and 102 = get a new token; 3, 10, 200–299 = capability or permission;
+// 4, 17, 32, 341, 613 = throttling; 368 = temporarily blocked, wait; 9 = publishing limit (2207042).
+const TOKEN_CODES = new Set([190, 102]);
+const PERMISSION_CODES = new Set([3, 10]);
+const RATE_CODES = new Set([4, 9, 17, 32, 341, 368, 613, 80002]);
 const TRANSIENT_CODES = new Set([1, 2, -1, -2]);
 const TIMEOUT_MS = 60_000;
 const NETWORK_RETRY_MS = 2_000;
@@ -41,8 +52,8 @@ export function toGraphError(e: MetaError): GraphError {
   const code = typeof e.code === 'number' ? e.code : null;
   const sub = e.error_subcode ? `/${e.error_subcode}` : '';
   const text = (e.error_user_msg || e.message || 'unknown error').trim();
-  if (code === 190) return new GraphError(AUTH_TEXT, code, false, true);
-  if (code === 10 || (code !== null && code >= 200 && code <= 299)) {
+  if (code !== null && TOKEN_CODES.has(code)) return new GraphError(AUTH_TEXT, code, false, true);
+  if (code !== null && (PERMISSION_CODES.has(code) || (code >= 200 && code <= 299))) {
     return new GraphError(`Instagram permission missing (${code}${sub}): ${text} — paste a new token in Accounts`, code, false, true);
   }
   if (code !== null && RATE_CODES.has(code)) return new GraphError(`Instagram rate limit (${code}${sub}): ${text}`, code, true);
@@ -59,7 +70,7 @@ export interface GraphOptions {
   base?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
-  // Called on a token or permission error (code 190, 10, 2xx).
+  // Called on a token or permission error (codes 190, 102, 3, 10, 2xx).
   onAuth?: () => void;
 }
 

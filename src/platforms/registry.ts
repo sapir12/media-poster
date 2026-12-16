@@ -1,19 +1,20 @@
 import { join } from 'node:path';
-import { googleClient, igSecret, setIgInvalid, setYtInvalid, ytSecret, type Warn } from '../config/secrets.ts';
+import { googleClient, igKind, igSecret, setIgInvalid, setYtInvalid, ytSecret, type Warn } from '../config/secrets.ts';
 import type { Settings } from '../config/settings.ts';
 import { processExposer, type Exposer } from '../pub/expose.ts';
 import { localZone } from '../publish/time.ts';
 import type { Store } from '../store/store.ts';
 import { FakePlatform } from './fake.ts';
 import { googleUrls } from './google.ts';
+import { graphBaseOf, type GraphBases } from './graph.ts';
 import { InstagramAdapter } from './instagram.ts';
 import type { Registry } from './platform.ts';
 import { YouTubeAdapter } from './youtube.ts';
 import { QuotaLedger } from './ytQuota.ts';
 
 export interface RegistryOptions {
-  // Graph API base URL (tests: a local fake).
-  graphBase?: string;
+  // Graph API base URL per token kind (tests: a local fake).
+  graphBases?: GraphBases;
   exposer?: Exposer;
   sleep?: (ms: number) => Promise<void>;
   childPollMs?: number;
@@ -51,7 +52,8 @@ export function youtubeAdapter(settings: Settings, profile: string, o: RegistryO
 }
 
 // dev.fake_platforms: both platforms use one fake with its state in data/fake-platform.json.
-// Instagram: the real adapter when the profile has a saved token. YouTube: when the profile is connected
+// Instagram: the real adapter when the profile has a saved token, on the host of the token's kind
+// (graph.instagram.com or graph.facebook.com). YouTube: when the profile is connected
 // (refresh token in secrets.json) and the Google client is saved.
 export function registry(settings: Settings, o: RegistryOptions = {}): Registry {
   if (settings.dev.fake_platforms) {
@@ -64,7 +66,7 @@ export function registry(settings: Settings, o: RegistryOptions = {}): Registry 
     if (!secret) return null;
     return new InstagramAdapter({
       graph: {
-        token: secret.token, base: o.graphBase, sleep: o.sleep,
+        token: secret.token, base: graphBaseOf(igKind(secret), o.graphBases), sleep: o.sleep,
         onAuth: () => { setIgInvalid(settings.paths.data, profile, new Date(), o.warn); },
       },
       userId: secret.user_id,

@@ -1,4 +1,4 @@
-import { h } from './dom.ts';
+import { h, type Child } from './dom.ts';
 
 // Numbers with ×, %, units, file and folder names keep left-to-right order inside he/ar text.
 const LRI = '⁦';
@@ -16,6 +16,13 @@ export function folderParts(name: string): [string, string] {
 
 export function ltr(s: string | number): HTMLElement {
   return h('bdi', { dir: 'ltr' }, String(s));
+}
+
+// "A → B → C": each part is isolated in the page direction, so a run of English UI names between
+// arrows keeps its order in he/ar (a plain mixed string would reverse adjacent English parts).
+export function stepsEl(text: string): Child[] {
+  const dir = document.documentElement.dir === 'rtl' ? 'rtl' : 'ltr';
+  return text.split(/ ([←→]) /).map((part, i) => (i % 2 === 1 ? ` ${part} ` : h('bdi', { dir }, part)));
 }
 
 export function folderEl(name: string): HTMLElement {

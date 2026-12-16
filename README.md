@@ -3,7 +3,7 @@
 Posts media from folders to Instagram and YouTube on a schedule. Windows. No LLM at runtime.
 The web UI is the only place you work: upload files, pick options in a wizard, watch the queue.
 
-Status: in development. Step 6 of 8 is done (store, `plan`, web UI, `publish` job with the Queue page, Instagram: paste token, `/pub` + Cloudflare quick tunnel, adapter, `refresh-tokens`; YouTube: Google client, Connect, resumable upload, quota; Setup checklist, first-run page, version check, installer, uninstaller, CI and release workflows). Tested against a local fake Graph API and a local fake Google only; the installer only with dry runs and test-folder installs. No release yet. See [DESIGN.md](DESIGN.md) §17.
+Status: in development. Step 6 of 8 is done (store, `plan`, web UI, `publish` job with the Queue page, Instagram: paste token (Unified login or Instagram login), `/pub` + Cloudflare quick tunnel, adapter, `refresh-tokens`; YouTube: Google client, Connect, resumable upload, quota; Setup checklist, first-run page, version check, installer, uninstaller, CI and release workflows). Tested against local fakes of graph.facebook.com, graph.instagram.com and Google only; the installer only with dry runs and test-folder installs. No release yet. See [DESIGN.md](DESIGN.md) §17.
 
 ## Install (when the first release is out)
 
@@ -70,7 +70,7 @@ npm run publish -- --dry-run
 npm run refresh-tokens
 ```
 
-Instagram posts need a token pasted in **Accounts** (DESIGN.md §14.1) and `cloudflared` on `PATH` (`winget install Cloudflare.cloudflared`). YouTube posts need a Google OAuth client (type Desktop app) saved in **Accounts**, then **Connect** per profile (DESIGN.md §14.2). `dev: { fake_platforms: true }` in `settings.yaml` posts to the fake platform instead.
+Instagram posts need a token pasted in **Accounts**: from your Meta app's **API setup with Unified login → Generate access tokens** (new apps; the **Setup** page lists every step), or from an older app's **API setup with Instagram login** (DESIGN.md §14.1). Unified login tokens are not refreshed by `refresh-tokens`; their expiry is set in your Meta configuration. Instagram posts also need `cloudflared` on `PATH` (`winget install Cloudflare.cloudflared`). YouTube posts need a Google OAuth client (type Desktop app) saved in **Accounts**, then **Connect** per profile (DESIGN.md §14.2). `dev: { fake_platforms: true }` in `settings.yaml` posts to the fake platform instead.
 
 ## How it works
 
