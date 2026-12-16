@@ -1,12 +1,24 @@
 import { redact } from './config/redact.ts';
+import { appVersion } from './config/version.ts';
 import { formatLine, runPlan } from './app.ts';
+import { applyGlobalArgs, parseGlobalArgs } from './globalArgs.ts';
 import { parsePublishArgs, PUBLISH_USAGE, runPublishCli, runRefreshCli } from './publishCli.ts';
 import { serve } from './serve.ts';
 
-const USAGE = `usage: cli.ts plan [--media <dir>] | serve | refresh-tokens | ${PUBLISH_USAGE}`;
+const USAGE = `usage: cli.ts [--home <dir>] [--path <dir;dir>] plan [--media <dir>] | serve | refresh-tokens | version | ${PUBLISH_USAGE}`;
 
 async function main(argv: string[]): Promise<number> {
-  const [command, ...rest] = argv;
+  const global = parseGlobalArgs(argv);
+  if (!global) {
+    console.error(USAGE);
+    return 2;
+  }
+  applyGlobalArgs(global);
+  const [command, ...rest] = global.rest;
+  if (command === 'version' && rest.length === 0) {
+    console.log(appVersion());
+    return 0;
+  }
   if (command === 'serve' && rest.length === 0) {
     await serve();
     return 0;

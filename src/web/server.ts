@@ -8,6 +8,7 @@ import { registerAccounts } from './accountsApi.ts';
 import { registerApi } from './api.ts';
 import { PASSWORD_MIN } from './auth.ts';
 import { createContext, type WebContext } from './context.ts';
+import { firstRunValues, saveFirstRun } from './firstRun.ts';
 import { HttpError, readBody, redirect, SECURITY, sendError, sendHtml, sendJson } from './http.ts';
 import { appPage, loginPage, oauthPage, setupPage } from './pages.ts';
 import { Router } from './router.ts';
@@ -15,6 +16,7 @@ import { serveClient } from './static.ts';
 import { translate, type Key, type Lang } from './client/strings.ts';
 import { cleanStaging } from './staging.ts';
 import { registerQueue } from './queueApi.ts';
+import { registerVersion } from './versionApi.ts';
 import { registerWizard } from './wizardApi.ts';
 import { CALLBACK_PATH, registerYoutube } from './youtubeApi.ts';
 
@@ -42,6 +44,8 @@ export interface WebOptions {
   graphBase?: string;
   // Tests only: a local fake for Google OAuth and the YouTube API.
   googleBase?: string;
+  // Tests only: a local fake for the GitHub releases API.
+  githubBase?: string;
   makeTestClip?: (file: string) => Promise<void>;
 }
 
@@ -49,11 +53,13 @@ export function createWebServer(opts: WebOptions): WebServer {
   const ctx = createContext(opts.home, opts.probe, opts.publish, opts.graphBase);
   ctx.googleBase = opts.googleBase;
   ctx.makeTestClip = opts.makeTestClip;
+  ctx.githubBase = opts.githubBase;
   const router = new Router();
   registerApi(router, ctx);
   registerWizard(router, ctx);
   registerQueue(router, ctx);
   registerAccounts(router, ctx);
+  registerVersion(router, ctx);
   const youtube = registerYoutube(router, ctx);
   cleanStaging(ctx.uploads(), ctx.now().getTime());
   const server = createServer((req, res) => {
@@ -102,16 +108,21 @@ export function createWebServer(opts: WebOptions): WebServer {
     }
     if (path === '/setup' && method === 'GET') {
       if (auth.hasPassword) redirect(res, '/login');
-      else sendHtml(res, 200, setupPage(lang));
+      else sendHtml(res, 200, setupPage(lang, firstRunValues(ctx)));
       return true;
     }
     if (path === '/setup' && method === 'POST') {
       if (auth.hasPassword) return (sendJson(res, 403, { error: 'password already set', code: 'forbidden' }), true);
       const form = await readForm(req);
+      const values = firstRunValues(ctx, form);
+      const again = (key: Key) => sendHtml(res, 400, setupPage(lang, values, t(key)));
       const password = form.get('password') ?? '';
-      if (password.length < PASSWORD_MIN) sendHtml(res, 400, setupPage(lang, t('setup.short')));
-      else if (password !== (form.get('confirm') ?? '')) sendHtml(res, 400, setupPage(lang, t('setup.mismatch')));
-      else redirect(res, '/', auth.setPassword(password));
+      if (password.length < PASSWORD_MIN) return (again('setup.short'), true);
+      if (password !== (form.get('confirm') ?? '')) return (again('setup.mismatch'), true);
+      const bad = saveFirstRun(ctx, form);
+      if (bad) return (again(bad), true);
+      // Then the platform checklist (DESIGN §14), in the language just chosen.
+      redirect(res, '/#/setup', auth.setPassword(password));
       return true;
     }
     if (path === '/logout' && method === 'POST') {

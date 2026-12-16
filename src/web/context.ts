@@ -21,6 +21,8 @@ export interface WebContext {
   graphBase?: string;
   // Google base URL; undefined = the real Google hosts (tests: a local fake).
   googleBase?: string;
+  // GitHub API base URL for the version check; undefined = api.github.com (tests: a local fake).
+  githubBase?: string;
   // Makes the Test upload clip (tests: no ffmpeg).
   makeTestClip?: (file: string) => Promise<void>;
   // Reads settings.yaml on each call, so saved settings apply at once.

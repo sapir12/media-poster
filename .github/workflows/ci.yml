@@ -1,0 +1,32 @@
+# DESIGN §19.4: on every push and pull request, test and type-check on Windows.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      # The runner image has no ffmpeg (runner-images Windows2025-Readme, Dec 2026). Pinned Chocolatey package
+      # (gyan.dev essentials build), so a new ffmpeg release cannot change the test results unnoticed.
+      - name: Install ffmpeg 9.1.0
+        run: choco install ffmpeg --version=9.1.0 --no-progress -y
+      - name: ffmpeg on PATH
+        shell: pwsh
+        run: |
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - run: ffmpeg -version
+      - run: npm ci
+      - run: npm test
+      - run: npm run check

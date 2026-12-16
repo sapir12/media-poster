@@ -1,8 +1,11 @@
+import { get } from './api.ts';
+import { ltrText } from './bidi.ts';
 import { clear, h } from './dom.ts';
-import { t } from './i18n.ts';
+import { t, tf } from './i18n.ts';
 import { leave, leaveBlocked } from './leave.ts';
 import { SCREENS } from './screens/index.ts';
 import { confirmDialog, errorText } from './ui.ts';
+import type { VersionInfo } from '../types.ts';
 
 function current(): string {
   const id = location.hash.replace(/^#\/?/, '').split(/[/?]/)[0];
@@ -52,3 +55,12 @@ window.addEventListener('hashchange', () => {
 });
 
 void render();
+
+// "Version X available" (checked by the server at most once a day). Offline: nothing shown.
+get<VersionInfo>('/api/version').then((v) => {
+  if (!v.newer || !v.latest) return;
+  const box = document.getElementById('update')!;
+  const label = tf('version.available', { version: ltrText(v.latest) });
+  box.append(v.url ? h('a', { href: v.url, target: '_blank', rel: 'noopener noreferrer' }, label) : label);
+  box.hidden = false;
+}).catch(() => undefined);

@@ -1,0 +1,49 @@
+# DESIGN §19.4: on a tag v*, test, build the zip with scripts/pack.ps1 and publish the GitHub Release.
+#   git tag v1.0.0
+#   git push origin v1.0.0
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Tag must equal package.json version
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME, package.json v$version" }
+      - name: Install ffmpeg 9.1.0
+        run: choco install ffmpeg --version=9.1.0 --no-progress -y
+      - name: ffmpeg on PATH
+        shell: pwsh
+        run: |
+          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+      # Same script as a local build: npm ci --omit=dev in a staging folder, zip, SHA256SUMS.
+      - name: Pack
+        shell: pwsh
+        run: ./scripts/pack.ps1 -OutDir dist
+      - name: Create the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag "dist/media-poster-$tag.zip" dist/SHA256SUMS scripts/install.ps1 scripts/uninstall.ps1 privacy-template.md `
+            --title $tag --notes "Install or update: irm https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/install.ps1 | iex"
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

@@ -154,6 +154,14 @@ export interface YtTestResult {
   quota: QuotaUse;
 }
 
+// "Version X available" (DESIGN §19.2). newer = latest is above current.
+export interface VersionInfo {
+  current: string;
+  latest: string | null;
+  newer: boolean;
+  url: string | null;
+}
+
 export interface YtUploadResult {
   videoId: string;
   url: string;

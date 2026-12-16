@@ -445,6 +445,7 @@ npm run refresh-tokens              # daily
 ```
 
 Each script runs `node --experimental-strip-types --disable-warning=ExperimentalWarning src/cli.ts <command>`. No build step.
+Global options before the command: `--home <dir>`, `--path <dir;dir>` (§19.1). `cli.ts version` prints the app version.
 
 Task Scheduler options for `plan` and `publish`:
 
@@ -460,7 +461,7 @@ Instagram uses the real adapter when the profile has a token in `data/secrets.js
 
 ## 12. UI
 
-- Login: password, same as the budget site. First visit with no password → set-password page (min 8 characters). Cookie: HttpOnly, SameSite=Strict, 30 days. Requests with a `Host` other than `127.0.0.1:<port>` or `localhost:<port>` are rejected.
+- Login: password, same as the budget site. First visit with no password → first-run page `/setup` (server-rendered form, no script): password (min 8 characters, twice), media folder (prefilled with `paths.media`; must be a full path; created if missing), language. Save writes `paths.media` and `language` into `settings.yaml` (missing fields keep the current values), sets the password, then redirects to `/#/setup` (the Setup checklist) in the chosen language. Errors re-show the form with the values kept; nothing is saved. Cookie: HttpOnly, SameSite=Strict, 30 days. Requests with a `Host` other than `127.0.0.1:<port>` or `localhost:<port>` are rejected.
 - Language: he | ar | en (`language` in `settings.yaml`, default `en`). he and ar → `<html dir="rtl">`. Every text input has `dir="auto"`.
 - Library **Delete** moves the group folder to `<profile>/.trash/<folder>` (`~2`, `~3`… on a name clash). Nothing is deleted; SQLite rows stay, so a group moved back is not posted twice. Refused while a platform is `converting`, `uploading` or `processing`.
 
@@ -469,14 +470,15 @@ Instagram uses the real adapter when the profile has a token in `data/secrets.js
 | Queue | per profile × platform: groups in order (not yet published), state, tries, expected post time | drag to reorder (also ↑ ↓), pause, skip (= to the end), post now, retry (`failed` → `pending`, attempts 0) |
 | New post | the wizard (§13) | |
 | Library | all groups, state per platform, errors | open, edit (wizard prefilled), delete |
-| Setup | §14 as a checklist: link to open, what to click, field to paste into | paste, **Check** per step |
+| Setup | §14 as a checklist (§14.3): link to open, what to click, field to paste into, done / to do / not checked | paste, **Check** per step |
 | Accounts | profiles, linked IG/YT, token expiry, quota used today | connect, disconnect, test connection |
 | Settings | slot rules, templates, fit threshold, language | edit |
 | Log | `event` table | filter by profile, platform, level |
 
 - A platform in `converting` or later is read-only for that group.
+- Top bar: "Version X available" with a link to the release when GitHub has a newer one (§19.2).
 - **Test connection**: Instagram `content_publishing_limit`; YouTube `channels.list` (`mine=true`, 1 unit).
-- Accounts, YouTube part (Setup will reuse the same API in step 6): a **Google client** card (client ID + client secret, Remove), quota used today (uploads and units, reset time; updated after Test connection and Test upload, and on return from Connect); per profile: channel title + ID, red line when the sign-in is marked invalid, **Connect** (**Connect again**), **Test connection**, **Disconnect**, **Test upload (private)** — a connection test, end to end (confirm shows the cost: 1 of the N uploads today; then the video link).
+- Accounts, YouTube part (the Setup page embeds the same parts, §14.3): a **Google client** card (client ID + client secret, Remove), quota used today (uploads and units, reset time; updated after Test connection and Test upload, and on return from Connect); per profile: channel title + ID, red line when the sign-in is marked invalid, **Connect** (**Connect again**), **Test connection**, **Disconnect**, **Test upload (private)** — a connection test, end to end (confirm shows the cost: 1 of the N uploads today; then the video link).
 
 Accounts API, YouTube:
 
@@ -597,8 +599,8 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 1. Google Cloud project → enable **YouTube Data API v3**.
 2. OAuth consent screen: External, status **In production** (in Testing, refresh tokens expire after 7 days).
    Scopes: `youtube.upload`, `youtube.readonly`. At connect, Google shows "unverified app" → Advanced → continue.
-3. OAuth client type: **Desktop app**. Paste client ID + client secret into **Setup**. Redirect: `http://127.0.0.1:<port>/oauth/google/callback` (loopback; no tunnel needed).
-4. Privacy policy: the release includes `privacy-template.md`. Fill in name + email, publish it on any public page (e.g. Google Sites), paste the URL into the consent screen.
+3. OAuth client type: **Desktop app** (Google Auth Platform → Clients → Create client). Paste client ID + client secret into **Setup** (or Accounts). Redirect: `http://127.0.0.1:<port>/oauth/google/callback` (loopback; no tunnel needed).
+4. Privacy policy: the release includes `privacy-template.md` (YouTube API Services and Google API Services User Data Policy wording, §18). Fill in app name, your name, email, date; publish it on a public page you control — GitHub Pages suggested, since its domain can be verified as an authorized domain (§18) — and paste the URL into Google Auth Platform → Branding.
 5. **Check**: `channels.list` (`mine=true`, 1 unit) returns the channel.
 6. **YouTube API audit — optional.** Only to raise quota above the default 100 uploads/day. Since 2 Nov 2026 uploads from unverified projects are no longer restricted to private ([revision history, 2 Nov 2026](https://developers.google.com/youtube/v3/revision_history)), so YouTube posts right after **Connect**. The app has no audit switch; an old `youtube.audit_approved` key in `settings.yaml` is ignored.
    - For more quota: submit the "YouTube API Services — Audit and Quota Extension" form (screen recording of Connect + **Test upload (private)**, privacy policy URL). Ask for `uploads_per_day` / `quota_per_day` to match, then raise the same keys in `settings.yaml`. Since June 2026 `videos.insert` has its own bucket (default 100 uploads/day per project); everything else shares 10,000 units/day. With a thumbnail each upload also uses 50 units: 100 uploads × 52 = 5,200 units, so at the defaults the uploads bucket is the limit.
@@ -615,6 +617,26 @@ App IDs, secrets and tokens go to `data/secrets.json` (readable only by the Wind
 - The client secret and every refresh/access token are on the redact list; `redact.ts` also masks `ya29.…`, `1//…`, `refresh_token=`, `client_secret=`, `code=` and JSON `"access_token": "…"` forms.
 - Google base URLs (`platforms/google.ts`) can be replaced only by a constructor option (`googleBase`), used by tests. No setting or env var.
 
+### 14.3 Setup page
+
+`#/setup` (`client/screens/setup.ts`). No server code of its own: it reads `GET /api/profiles`, `/api/accounts/instagram`, `/api/youtube`, `/api/version` and embeds the Accounts parts (Instagram token block per profile, Google client card, YouTube block per profile), so Save, Connect, Test and Disconnect are the same calls as on Accounts. Steps are rendered part by part between the arrows, each part isolated in the page direction (a plain he/ar string would reverse adjacent English UI names).
+
+| # | Item | Links | Field | Done when | Check |
+|---|---|---|---|---|---|
+| Start 1 | Create a profile | Settings page | — | ≥ 1 profile | reload |
+| IG 1 | Professional account | help.instagram.com/502981923235522 | — | a saved token works (else "not checked") | Test connection of every saved token |
+| IG 2 | Meta app (Create app → Other → Business → Instagram → Set up) | developers.facebook.com/apps | — | same | same |
+| IG 3 | Instagram tester (App roles → Roles → Instagram Tester; accept at instagram.com/accounts/manage_access) | both | — | same | same |
+| IG 4 | Token per profile (API setup with Instagram login → Generate access tokens) | developers.facebook.com/apps | token per profile | every profile has a token | reload |
+| IG 5 | Check Instagram | — | — | every saved token works | Test connection of every saved token |
+| YT 1 | Project + YouTube Data API v3 enabled | projectcreate, API library | — | a connected channel works | `channels.list` per connected profile |
+| YT 2 | Privacy policy (`privacy-template.md`, published e.g. on GitHub Pages) | template on GitHub, pages.github.com | — | never checkable here: "not checked" | none |
+| YT 3 | Consent screen: Branding (name, email, home page, privacy URL), Data access (2 scopes), Audience External → Publish app → In production | auth/branding, auth/scopes, auth/audience | — | a connection saved ≥ 7 days ago still works (Testing would have ended it) | `channels.list` |
+| YT 4 | Desktop OAuth client | auth/clients | client ID + secret | client saved | reload |
+| YT 5 | Connect per profile | — | Connect per profile | every profile connected and not marked invalid | reload |
+| YT 6 | Check YouTube | — | — | every connected channel works | `channels.list` |
+| YT 7 | More quota (optional) | support.google.com/youtube/contact/yt_api_form | — | "optional" | none |
+
 ## 15. Code layout
 
 ```
@@ -622,7 +644,7 @@ media-poster/              ← repo root
   README.md
   DESIGN.md
   src/
-    cli.ts                serve | plan | publish | refresh-tokens
+    cli.ts                serve | plan | publish | refresh-tokens | version; globalArgs.ts: --home, --path
     plan/                 README parse, defaults, validate, config write
     publish/              slots, queue, state machine, recovery
     platforms/
@@ -639,11 +661,12 @@ media-poster/              ← repo root
     shared/               pure code used by Node and the browser (/shared/*.ts): limits, text rules, fit math, §5.1 rules, wizard draft
     store/                SQLite
     pub/                  /pub server, tunnel (cloudflared), start/stop on demand
-    web/                  server, pages, wizard, setup, accounts, /oauth
+    web/                  server, pages, wizard, accounts, /oauth; firstRun.ts (first-run form), versionApi.ts (§19.2), client/screens/setup.ts (§14.3)
   tests/
   scripts/
-    install.ps1           §19.1
+    install.ps1           §19.1, §19.2
     uninstall.ps1         §19.3
+    pack.ps1              §19.4 steps 4–6 (zip + SHA256SUMS)
   privacy-template.md     §14.2
   .github/workflows/
     ci.yml                §19.4
@@ -688,7 +711,7 @@ Before go-live: **Test connection** per account; `publish --dry-run`.
 3. `publish` with `fake.ts` + recovery tests.
 4. Instagram: connect, `/pub`, adapter.
 5. YouTube: connect, adapter, test channel (private uploads). Done; tested against a local fake Google only.
-6. Setup page (§14), `install.ps1`, `uninstall.ps1`, CI + release workflows (§19). Test the install in a second, clean Windows user account on this PC.
+6. Setup page (§14), `install.ps1`, `uninstall.ps1`, CI + release workflows (§19). Test the install in a second, clean Windows user account on this PC. Built: Setup page, first-run page, version check, privacy template, pack/install/uninstall scripts, workflows; tested with dry runs and temp-root installs only. The real install in a second account is still to do.
 7. Optional: YouTube audit, only for more quota than the default (§14.2 item 6).
 8. Deploy (does not wait for step 7).
 
@@ -729,8 +752,21 @@ Checked in step 5 (15 Dec 2026), from Google's docs:
 - [x] Shorts ([YouTube Help](https://support.google.com/youtube/answer/15424877)): square or vertical, up to 3 minutes (uploads after 15 Oct 2024). No API field.
 - [ ] Meta accepts `image_url` / `video_url` on `*.trycloudflare.com` addresses (docs: the URL must be public; Meta fetches it with cURL). First live test.
 - [ ] Meta dashboard **Generate token** (Instagram Login, tester account) returns a long-lived 60-day token that `refresh_access_token` can refresh. First live test.
-- `conhost.exe --headless` starts Node with no console window on Windows 10 and 11. (The budget site uses a `.vbs` file; VBScript is being removed from Windows, so the shared installer does not use it.)
-- winget package IDs: `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`. Which of them need an admin prompt.
+Checked in step 6 (16 Dec 2026):
+
+- [x] `conhost.exe --headless "<node.exe>" …` on this PC (Windows 11, build 26300): the node child runs, neither conhost nor node has a window (`MainWindowHandle` 0), conhost lives as long as the child (so IgnoreNew works). conhost's exit code is **always 0**, also when node exits 7: Task Scheduler's "last run result" and restart-on-failure cannot see a node crash. Not tried on Windows 10. (The budget site uses a `.vbs` file; VBScript is being removed from Windows, so the shared installer does not use it.)
+- [x] conhost rebuilds the child's command line (quotes around paths without spaces are dropped), so the update's process match looks for `<app>\` without quotes.
+- [x] Task XML: the 4 generated definitions load into `Schedule.Service` `NewTask(0).XmlText` (in memory, never registered): repetition interval PT5M/PT10M with empty duration (= no end), IgnoreNew, battery flags off, PT0S for serve. Registering as a non-admin user, the logon trigger and wake timers: real install test.
+- [x] Privacy policy content: YouTube API Services Developer Policies III.A.2 ([policies](https://developers.google.com/youtube/terms/developer-policies)): say the client uses YouTube API Services, link the Google Privacy Policy (http://www.google.com/policies/privacy), explain what data is accessed/stored/shared, the revoke link https://security.google.com/settings/security/permissions, a contact; link the YouTube Terms (https://www.youtube.com/t/terms); delete API data within 30 days after a revoke. Google API Services User Data Policy ([policy](https://developers.google.com/terms/api-services-user-data-policy), updated 15 Feb 2024): privacy policy must fully document data use; Limited Use applies to sensitive/restricted scopes. Sample disclosure from the OAuth verification FAQ ([FAQ](https://support.google.com/cloud/answer/13463817)): "{App}'s use and transfer to any other app of information received from Google APIs will adhere to Google API Services User Data Policy, including the Limited Use requirements." All in `privacy-template.md`.
+- [x] Unverified apps with sensitive scopes: 100 new users per project, for the project's lifetime (same FAQ). One owner = far below.
+- [ ] Not stated: whether `youtube.upload` / `youtube.readonly` count as sensitive (they show as such in the console; check at the real setup).
+- [ ] **Publish app (In production) may be blocked.** Two Google developer forum threads (Oct 2026, [1](https://discuss.google.dev/t/private-use-desktop-oauth-app-cannot-leave-testing-publish-app-disabled/406968), [2](https://discuss.google.dev/t/publish-app-disabled-for-a-personal-use-desktop-oauth-app-despite-saved-valid-branding-settings/406258)) report "Publish app" disabled for personal Desktop clients until Branding is "complete", no answer yet. Likely needs home page + privacy policy URL + an authorized domain the owner can verify (GitHub Pages `<user>.github.io` can be verified in Search Console; Google Sites cannot). In Testing, refresh tokens end after 7 days, so this decides whether YouTube runs unattended. Setup YT 3 shows done only when a connection still works after 7 days.
+- [x] Meta app creation ([doc](https://developers.facebook.com/docs/instagram-platform/instagram-api-with-instagram-login/create-a-meta-app-with-instagram)): Create App → use case Other → type Business → name + email; Instagram → Set up adds "API setup with Instagram login"; accounts are managed under App Roles → Roles. Tester invite accepted at instagram.com/accounts/manage_access (third-party guides; not on Meta's page).
+- [x] GitHub runner `windows-latest` = Windows Server 2025 image ([readme](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md), image 20261207): no ffmpeg, Node 22.23, Chocolatey 2.7, gh 2.106, PowerShell 7.6. ffmpeg via Chocolatey `ffmpeg` 9.1.0 ([package](https://community.chocolatey.org/packages/ffmpeg), gyan.dev essentials build). `actions/checkout@v6`, `actions/setup-node@v6` (current majors).
+- [x] `GET https://api.github.com/repos/sapir12/media-poster/releases/latest` answers 404 while there is no release (seen from the temp install).
+- [ ] winget IDs `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`: which ask for admin (Node and cloudflared are MSI, likely per-machine). `OpenJS.NodeJS.LTS` is Node 24 now: `--experimental-strip-types` there is accepted (type stripping is on by default); not tried. Real install test.
+- [ ] Does Task Scheduler pass a `PATH` changed by winget to tasks before the next logon? Not needed any more (`--path`), not tested.
+- [ ] Console URL `console.cloud.google.com/auth/scopes` (Data access page) not confirmed; the other Google Auth Platform URLs are from Google's help pages.
 
 ## 19. Install and share
 
@@ -739,39 +775,69 @@ Checked in step 5 (15 Dec 2026), from Google's docs:
 One line in PowerShell:
 
 ```powershell
-irm https://github.com/<owner>/<repo>/releases/latest/download/install.ps1 | iex
+irm https://github.com/sapir12/media-poster/releases/latest/download/install.ps1 | iex
 ```
+
+`irm | iex` runs in Windows PowerShell 5.1 and decodes the script as ANSI, so `install.ps1` and `uninstall.ps1` are ASCII only and use no PowerShell 7 syntax (`&&`, `??`, ternary). The body runs in its own scope (`& { … }`), never calls `exit` when piped (that would close the window), and prints a red "install stopped: …" line on any error.
 
 `install.ps1` steps:
 
-1. Checks: Windows 10 1809+ or 11; `winget` present.
-2. `winget install` each missing one: `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`. Reloads `PATH`. Checks `node -v` ≥ 22.13. (Node may show one admin prompt.)
-3. Downloads `media-poster-<version>.zip` and `SHA256SUMS` from the same release. Hash differs → stop, change nothing.
-4. Unzips to `%LOCALAPPDATA%\Programs\MediaPoster\app` (replaces the old `app`).
-5. Sets user env var `MEDIA_POSTER_HOME` = `%LOCALAPPDATA%\MediaPoster`. Creates `settings.yaml` there if missing.
-6. Registers Task Scheduler tasks for the current user (no admin), each started hidden through `conhost.exe --headless`:
+1. Checks: Windows 10 1809 (build 17763) or later.
+2. Tools: Node.js ≥ 22.13, `ffmpeg` + `ffprobe`, `cloudflared` (also found in `C:\Program Files (x86)\cloudflared`). Only missing ones are installed: `winget install --id <id> --exact --source winget --silent` for `OpenJS.NodeJS.LTS`, `Gyan.FFmpeg`, `Cloudflare.cloudflared`; winget asks for its agreements itself. winget missing (and something to install) → stop: "winget was not found … App Installer … https://apps.microsoft.com/detail/9NBLGGH4NNS1". Node present but older → stop with the upgrade command (no second Node is installed). `PATH` is reloaded from the registry after winget.
+3. Downloads `SHA256SUMS` from the release (`releases/latest/download/`, or `releases/download/<tag>/`), reads the zip name from it (`media-poster-v<version>.zip`), downloads the zip, checks its SHA-256. Mismatch or no line → stop; nothing changed so far. (The hash catches a broken or mixed-up download; both files come from the same release.)
+4. Unzips to `%LOCALAPPDATA%\Programs\MediaPoster\app.new`, then runs `node app.new\src\cli.ts version`; it must print the zip's version (proves the new app runs with this Node), else `app.new` is deleted and the install stops. Then (update only, §19.2) stops the app, renames `app` → `app.old`, `app.new` → `app`, deletes `app.old`. A failed rename (a file in `app` open) → stop, the old `app` stays.
+5. Home `%LOCALAPPDATA%\MediaPoster`: creates `settings.yaml` if missing with `paths.data: ./data` and `paths.media: %USERPROFILE%\Videos\MediaPoster` (the first-run page shows this as the default and creates the folder). An existing `settings.yaml` is never touched.
+6. Copies `uninstall.ps1` to `%LOCALAPPDATA%\Programs\MediaPoster\` (outside `app`, so it survives updates) and writes `media-poster.cmd` there: runs any command by hand, e.g. `media-poster.cmd publish --dry-run` or `media-poster.cmd serve` (shows start errors that the hidden task cannot).
+7. Registers 4 Task Scheduler tasks for the current user (task XML, `Register-ScheduledTask -Xml`, no admin, `InteractiveToken` = runs while the user is logged on, also when the screen is locked):
 
    | Task | Trigger | Options |
    |---|---|---|
-   | Media Poster - serve | at logon | restart on failure |
-   | Media Poster - plan | every 10 min | §11 options |
-   | Media Poster - publish | every 5 min | §11 options |
-   | Media Poster - refresh-tokens | daily | run when missed |
+   | Media Poster - serve | at logon of this user | no time limit; restart on failure every 1 min, 3 times |
+   | Media Poster - plan | every 10 min, no end | wake to run; time limit 1 h |
+   | Media Poster - publish | every 5 min, no end | wake to run; time limit 2 h (= lock takeover, §11) |
+   | Media Poster - refresh-tokens | daily 04:00 | time limit 1 h |
 
-7. Start menu shortcuts: **Media Poster** (opens `http://127.0.0.1:<port>`), **Uninstall Media Poster**.
-8. Starts `serve`, opens the browser on the first-run page: password, media folder (default `%USERPROFILE%\Videos\MediaPoster`), language → then **Setup** (§14).
+   All 4: run as soon as possible after a missed start, do not start a new instance while one runs (IgnoreNew), start and keep running on battery, priority 7. Action: `conhost.exe --headless "<node.exe>" --experimental-strip-types --disable-warning=ExperimentalWarning "<app>\src\cli.ts" --home "<home>" --path "<tool dirs>" <command>`, working folder = home (not `app`, so `app` can be renamed on update).
+8. Start menu: **Media Poster** (`Media Poster.url` → `http://127.0.0.1:<port>/`) and **Uninstall Media Poster** (`.lnk` → `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "<program>\uninstall.ps1"`).
+9. Starts `serve` (`Start-ScheduledTask`), waits up to 30 s for `/login` to answer, opens the browser. First visit = first-run page (§12): password, media folder, language → **Setup** (§14).
 
-The installer writes only to: `%LOCALAPPDATA%\Programs\MediaPoster`, `%LOCALAPPDATA%\MediaPoster`, the media folder, the 4 tasks, the 2 shortcuts, the 1 env var.
+The installer writes only to: `%LOCALAPPDATA%\Programs\MediaPoster`, `%LOCALAPPDATA%\MediaPoster`, the 4 tasks, the 2 shortcuts (and winget installs). The app itself creates the media folder (first run). No environment variable is set.
+
+**No environment variable (decided in step 6).** A user variable set during install may reach Task Scheduler and Explorer only after the next logon, and a dev clone on the same account would silently pick the installed home. So the tasks pass everything on their command line: `--home <dir>` (beats `MEDIA_POSTER_HOME`, which stays for dev use) and `--path <dir;dir>` (prepended to `PATH` for ffmpeg, ffprobe, cloudflared child processes; the dirs where the installer found the tools). The full `node.exe` path is the one found at install time. Re-run the install line after moving Node or a winget upgrade of ffmpeg changes its folder.
+
+`cli.ts [--home <dir>] [--path <dir;dir>] <command>`: global options come before the command; `--home` must be a full path. `cli.ts version` prints the app version.
+
+**Test options** (parameters when run as a file; environment variables when piped, since `iex` passes no parameters; a parameter wins):
+
+| Parameter | Variable | Does |
+|---|---|---|
+| `-ZipPath <zip>` | `MEDIA_POSTER_ZIP` | install a local zip; `SHA256SUMS` must be next to it |
+| `-Version <tag>` | `MEDIA_POSTER_VERSION` | that release instead of the latest |
+| `-InstallRoot <dir>` | `MEDIA_POSTER_INSTALL_ROOT` | `<dir>` instead of `%LOCALAPPDATA%` (media default `<dir>\Videos\MediaPoster`); refused without `-NoTasks -NoShortcuts`, except in a dry run |
+| `-DryRun` | `MEDIA_POSTER_DRY_RUN=1` | print every action (and the task XML), change nothing; without a zip it stops after naming the download |
+| `-NoTasks` | `MEDIA_POSTER_NO_TASKS=1` | no tasks; `serve` is started directly (hidden) unless `-NoStart` |
+| `-NoShortcuts` | `MEDIA_POSTER_NO_SHORTCUTS=1` | no Start menu shortcuts |
+| `-NoWinget` | `MEDIA_POSTER_NO_WINGET=1` | never run winget; missing tools are listed |
+| `-NoStart` | `MEDIA_POSTER_NO_START=1` | do not start `serve` or open the browser |
+
+Local test from a checkout: `scripts\pack.ps1 -OutDir dist`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -ZipPath dist\media-poster-v<version>.zip …`. `tests/scripts.test.ts` runs the dry runs (as a file and as `iex`) and loads the 4 task XMLs into an in-memory task definition; it never registers a task.
 
 ### 19.2 Update
 
-- Run the same line again. Only `app\` is replaced. Settings, database, tokens and media stay.
-- SQLite schema changes: migrations run at start of every command (`PRAGMA user_version`).
-- The UI shows "Version X available" (reads GitHub `releases/latest` once a day).
+- Run the same line again. Steps 1–4 as above; before the swap the installer stops every `node.exe` and `conhost.exe` whose command line contains `<program>\app\` (`serve`, and a running `plan`/`publish`: a stopped `publish` recovers like a crash, §9). No other process is touched. After the swap: tasks re-registered (`-Force`, new node path), `serve` started again.
+- Only `app\` is replaced. `settings.yaml`, `data\` (database, tokens), media stay.
+- SQLite schema changes: migrations run at the start of every command (`PRAGMA user_version`).
+- The UI shows "Version X available" (link to the release) in the top bar: `GET /api/version` → `{ current, latest, newer, url }`. The server asks `https://api.github.com/repos/sapir12/media-poster/releases/latest` at most once a day (`data/version-check.json`; 404 = no release yet, cached too). Offline, timeout (5 s), rate limit, 5xx → no line, no error, old cache kept, next try after 1 h.
 
 ### 19.3 Uninstall
 
-`uninstall.ps1` (Start menu shortcut): removes the tasks, shortcuts, env var and `app\`. Asks before deleting `%LOCALAPPDATA%\MediaPoster` and before deleting the media folder. Default answer: keep both.
+`uninstall.ps1` (Start menu shortcut; also `-InstallRoot`, `-DryRun`, `-NoTasks`, `-NoShortcuts`, `-KeepData`, `-DeleteHome`, `-DeleteMedia`):
+
+1. Finds the root from its own folder (`<base>\Programs\MediaPoster\uninstall.ps1`), else `%LOCALAPPDATA%`.
+2. Stops the app processes (same rule as §19.2).
+3. Removes the 4 tasks, only if their action points into this `app` folder (a task with the same name that runs something else is left, with a warning).
+4. Removes the 2 shortcuts and the program folder.
+5. Asks "Delete <home> (settings, database, tokens)?" and "Delete the media folder <media>?" — default No for both. Deleted folders go to the Recycle Bin. The media folder comes from `settings.yaml` `paths.media`; inside home it goes with home (one question); a drive root or a main user folder (profile, Videos, Documents, Desktop, AppData) is never offered.
 
 ### 19.4 Release (owner)
 
@@ -784,13 +850,15 @@ git push origin v1.0.0
 
 `.github/workflows/release.yml` — on tag `v*`, runner `windows-latest`:
 
-1. Checkout; setup Node 22.
-2. Tag must equal `package.json` version, else fail.
-3. `npm ci` → `npm test` → `npm run check`. Any failure → no release.
-4. `npm ci --omit=dev`.
-5. Zip `src/`, `node_modules/`, `package.json`, `scripts/` → `media-poster-<tag>.zip`.
-6. Write `SHA256SUMS` for the zip.
-7. Create GitHub Release `<tag>` with: the zip, `SHA256SUMS`, `install.ps1`, `uninstall.ps1`, `privacy-template.md`.
+1. Checkout (`actions/checkout@v6`); Node 22 (`actions/setup-node@v6`).
+2. Tag must equal `v` + `package.json` version, else fail.
+3. ffmpeg: `choco install ffmpeg --version=9.1.0` (the runner image has none; pinned). `npm ci` → `npm test` → `npm run check`. Any failure → no release.
+4. `scripts/pack.ps1`: `npm ci --omit=dev` in a staging folder (the checkout keeps its dev dependencies).
+5. Zip `src/`, `node_modules/`, `package.json`, `scripts/` → `media-poster-<tag>.zip` (.NET `ZipFile`, `/` in entry names).
+6. Write `SHA256SUMS` (`<sha256>  <zip name>`, LF).
+7. `gh release create <tag>` with: the zip, `SHA256SUMS`, `install.ps1`, `uninstall.ps1`, `privacy-template.md`.
+
+Steps 4–6 are one script, so a local build (`scripts\pack.ps1`) makes the same files. Not byte-identical: Windows PowerShell 5.1 and PowerShell 7 compress differently, and file times differ.
 
 `.github/workflows/ci.yml` — on every push and pull request: steps 1 and 3.
 
@@ -801,5 +869,6 @@ The repo must be public, so `install.ps1` and the zip download without a GitHub 
 | What | Dev (repo clone) | Installed |
 |---|---|---|
 | Program | repo root | `%LOCALAPPDATA%\Programs\MediaPoster\app` |
-| Home: `settings.yaml`, `data/` | repo root (`MEDIA_POSTER_HOME` not set) | `%LOCALAPPDATA%\MediaPoster` |
+| Home: `settings.yaml`, `data/` | `--home`, else `MEDIA_POSTER_HOME`, else the repo root | `%LOCALAPPDATA%\MediaPoster` (passed as `--home`) |
 | Media | `media/` in the repo root | `%USERPROFILE%\Videos\MediaPoster` (chosen on first run) |
+| By hand | `npm run <command>` | `%LOCALAPPDATA%\Programs\MediaPoster\media-poster.cmd <command>` |

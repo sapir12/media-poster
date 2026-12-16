@@ -12,7 +12,7 @@ const enc = encodeURIComponent;
 const path = (id: string, rest = ''): string => `/api/profiles/${enc(id)}/youtube${rest}`;
 
 // Google texts come in English from the server; the message table translates the known ones.
-const ytError = (e: unknown): string =>
+export const ytError = (e: unknown): string =>
   (e instanceof ApiError && (e.code === 'youtube' || e.code === 'ytAuth' || e.code === 'blocked') ? translateMessage(lang(), e.message) : errorText(e));
 
 function row(label: string, value: HTMLElement | string): HTMLElement {
@@ -77,7 +77,8 @@ function status(v: YtAccountView): HTMLElement {
     row(t('yt.channelId'), ltr(v.channelId)));
 }
 
-export function youtubeBlock(id: string, view: YtAccountView, overview: YtOverview, quota: QuotaView): HTMLElement {
+// onChange: called after a test or disconnect answered (the Setup page redraws its checklist).
+export function youtubeBlock(id: string, view: YtAccountView, overview: YtOverview, quota: QuotaView, onChange?: () => void): HTMLElement {
   const wrap = h('div', null);
   const render = (v: YtAccountView): void => {
     clear(wrap);
@@ -94,17 +95,19 @@ export function youtubeBlock(id: string, view: YtAccountView, overview: YtOvervi
           quota.show(r.quota);
           toast(tf('yt.testOk', { title: r.channelTitle }));
           render({ ...v, channelTitle: r.channelTitle, invalidSince: null });
+          onChange?.();
         })
         .catch((e: unknown) => {
           toast(ytError(e), true);
           if (e instanceof ApiError && e.code === 'ytAuth' && !v.invalidSince) render({ ...v, invalidSince: new Date().toISOString() });
+          onChange?.();
         });
     });
     const disconnect = button(t('accounts.disconnect'), () => {
       void confirmDialog(t('accounts.disconnect'), t('yt.disconnectAsk'), t('accounts.disconnect')).then((ok) => {
         if (!ok) return;
         call<YtAccountView>('DELETE', path(id))
-          .then((next) => { toast(t('yt.disconnected')); render(next); })
+          .then((next) => { toast(t('yt.disconnected')); render(next); onChange?.(); })
           .catch((e: unknown) => toast(ytError(e), true));
       });
     });

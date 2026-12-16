@@ -47,9 +47,25 @@ export function loginPage(lang: Lang, error = ''): string {
     passwordField(lang, 'password', 'login.password', 'current-password', true), 'login.submit', error);
 }
 
-export function setupPage(lang: Lang, error = ''): string {
+export interface FirstRunValues {
+  media: string;
+  language: Lang;
+}
+
+const LANGS: Lang[] = ['he', 'ar', 'en'];
+
+// First run (DESIGN §19.1 item 8): password, media folder, language. No script; a plain form post.
+export function setupPage(lang: Lang, values: FirstRunValues, error = ''): string {
+  const t = (k: Key) => esc(translate(lang, k));
+  const options = LANGS.map((l) =>
+    `<option value="${l}"${l === values.language ? ' selected' : ''}>${esc(translate(l, `lang.${l}` as Key))}</option>`).join('');
   const fields = passwordField(lang, 'password', 'setup.password', 'new-password', true)
-    + passwordField(lang, 'confirm', 'setup.confirm', 'new-password', false);
+    + passwordField(lang, 'confirm', 'setup.confirm', 'new-password', false)
+    + `<label class="field"><span class="label">${t('setup.media')}</span>
+<span class="hint">${t('setup.mediaHint')}</span>
+<input class="input" type="text" name="media" dir="auto" autocomplete="off" spellcheck="false" required value="${esc(values.media)}"></label>`
+    + `<label class="field"><span class="label">${t('setup.language')}</span>
+<select class="input" name="language">${options}</select></label>`;
   return form(lang, 'setup.title', '/setup', fields, 'setup.submit', error, translate(lang, 'setup.intro'));
 }
 
@@ -58,6 +74,7 @@ export function appPage(lang: Lang): string {
   const body = `<header class="topbar">
 <span class="brand">${t('app.title')}</span>
 <nav id="nav" class="nav" aria-label="${t('nav.main')}"></nav>
+<span id="update" class="update" hidden></span>
 <form method="post" action="/logout"><button type="submit" class="btn btn-ghost">${t('nav.logout')}</button></form>
 </header>
 <main id="main" class="main" tabindex="-1"><p>${t('common.loading')}</p></main>

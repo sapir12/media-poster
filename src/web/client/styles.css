@@ -149,3 +149,14 @@ a.btn { display: inline-block; text-decoration: none; }
 .queue-row.dragging { opacity: 0.5; }
 .queue-row .grip { inline-size: 1.5rem; }
 .folder { display: inline-block; direction: ltr; unicode-bidi: isolate; }
+
+/* Setup page (DESIGN §14) and the update line in the top bar (§19.2) */
+.setup-list { list-style: none; padding: 0; margin: 0; }
+.setup-item h3 { margin-block-start: 0; }
+.setup-n { color: var(--muted); }
+.setup-links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+.setup-profile { border-block-start: 1px solid var(--line); padding-block-start: 0.5rem; margin-block-start: 0.5rem; }
+.setup-profile h4 { margin-block: 0 0.5rem; }
+.setup-item .card { border: none; padding: 0; margin: 0; }
+.update { font-size: 0.9rem; }
+.update a { color: var(--primary); }

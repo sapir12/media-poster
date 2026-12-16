@@ -37,7 +37,8 @@ function igStatus(v: IgAccountView): HTMLElement {
     row(t('accounts.token'), expiry(v)));
 }
 
-function igBlock(id: string, view: IgAccountView): HTMLElement {
+// onChange: called after a save, test or disconnect answered (the Setup page redraws its checklist).
+export function igBlock(id: string, view: IgAccountView, onChange?: () => void): HTMLElement {
   const wrap = h('div', null);
   const render = (v: IgAccountView): void => {
     clear(wrap);
@@ -53,6 +54,7 @@ function igBlock(id: string, view: IgAccountView): HTMLElement {
         .then((next) => {
           toast(t('accounts.tokenSaved'));
           render(next);
+          onChange?.();
         })
         .catch(fail);
     }, 'btn btn-primary');
@@ -62,10 +64,12 @@ function igBlock(id: string, view: IgAccountView): HTMLElement {
         .then((r) => {
           toast(tf('accounts.testOk', { used: ltrText(r.used), total: ltrText(r.total) }));
           if (v.invalidSince) render({ ...v, invalidSince: null });
+          onChange?.();
         })
         .catch((e: unknown) => {
           toast(errorText(e), true);
           if (e instanceof ApiError && e.code === 'igAuth' && !v.invalidSince) render({ ...v, invalidSince: new Date().toISOString() });
+          onChange?.();
         });
     });
     const disconnect = button(t('accounts.disconnect'), () => {
@@ -75,6 +79,7 @@ function igBlock(id: string, view: IgAccountView): HTMLElement {
           .then((next) => {
             toast(t('accounts.disconnected'));
             render(next);
+            onChange?.();
           })
           .catch(fail);
       });
