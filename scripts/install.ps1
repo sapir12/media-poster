@@ -33,6 +33,30 @@ $mediaPosterInstallOk = & {
   Set-StrictMode -Version 2.0
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
+  # Windows PowerShell 5.x started from a PowerShell 7 process (CI shell, Windows Terminal, a tool) inherits
+  # PowerShell 7's PSModulePath and then loads 7's modules: Get-FileHash, CIM and task cmdlets go missing.
+  # So this process gets the module path a fresh 5.1 would have; the old value is restored at the end.
+  $savedModulePath = $env:PSModulePath
+  if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $parts = @()
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    if ($docs) { $parts += (Join-Path $docs 'WindowsPowerShell\Modules') }
+    $machine = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    if ($machine) { $parts += ([Environment]::ExpandEnvironmentVariables($machine) -split ';') }
+    $parts += (Join-Path $PSHOME 'Modules')
+    $seen = @{}
+    $clean = @()
+    foreach ($d in $parts) {
+      if (-not $d -or $d -match '\\PowerShell\\|microsoft\.powershell_') { continue }
+      $key = $d.TrimEnd('\').ToLowerInvariant()
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      $clean += $d
+    }
+    $env:PSModulePath = $clean -join ';'
+    Get-Module | Where-Object { $_.Path -and $_.Name -like 'Microsoft.PowerShell.*' -and
+      -not $_.Path.StartsWith($PSHOME, [StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+  }
 
   $REPO = 'sapir12/media-poster'
   $NODE_MIN = [version]'22.13.0'
@@ -123,6 +147,14 @@ $mediaPosterInstallOk = & {
       foreach ($p in $procs) { Wait-Process -Id $p.ProcessId -Timeout 15 -ErrorAction SilentlyContinue }
     }
     return $procs.Count
+  }
+
+  # .NET instead of Get-FileHash: no module needed.
+  function Sha256-Hex($path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
   }
 
   function Xml($s) { return [Security.SecurityElement]::Escape([string]$s) }
@@ -348,7 +380,7 @@ $mediaPosterInstallOk = & {
         if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $zipName) { $expected = $Matches[1].ToLowerInvariant() }
       }
       if (-not $expected) { throw "SHA256SUMS has no line for $zipName. Nothing was changed." }
-      $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+      $actual = Sha256-Hex $zip
       if ($actual -ne $expected) { throw "SHA-256 of $zipName is $actual, SHA256SUMS says $expected. Nothing was changed." }
       Say "SHA-256 ok: $zipName"
       $version = ''
@@ -496,6 +528,8 @@ $mediaPosterInstallOk = & {
     Write-Host ''
     Write-Host ('Media Poster install stopped: ' + $_.Exception.Message) -ForegroundColor Red
     return $false
+  } finally {
+    $env:PSModulePath = $savedModulePath
   }
 } $PSBoundParameters
 

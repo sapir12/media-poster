@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from './helpers.ts';
@@ -136,7 +136,8 @@ test('install dry run: the 4 task XMLs load into a task definition with the §19
 });
 
 test('uninstall dry run: finds the root from its own folder, asks nothing, deletes nothing', { skip: !win }, (t) => {
-  const dir = tempDir(t);
+  // Long path: TEMP may be an 8.3 name (CI: C:\Users\RUNNER~1\...), while the script prints $PSScriptRoot in full.
+  const dir = realpathSync.native(tempDir(t));
   const prog = join(dir, 'Programs', 'MediaPoster');
   const home = join(dir, 'MediaPoster');
   const copy = join(prog, 'uninstall.ps1');

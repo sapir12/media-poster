@@ -10,6 +10,29 @@ param([string]$OutDir = '')
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+# Windows PowerShell 5.x started from a PowerShell 7 process (CI shell, Windows Terminal, a tool) inherits
+# PowerShell 7's PSModulePath and then loads 7's modules: Get-FileHash, CIM and task cmdlets go missing.
+# So this process gets the module path a fresh 5.1 would have; this script runs in its own process.
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+  $parts = @()
+  $docs = [Environment]::GetFolderPath('MyDocuments')
+  if ($docs) { $parts += (Join-Path $docs 'WindowsPowerShell\Modules') }
+  $machine = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+  if ($machine) { $parts += ([Environment]::ExpandEnvironmentVariables($machine) -split ';') }
+  $parts += (Join-Path $PSHOME 'Modules')
+  $seen = @{}
+  $clean = @()
+  foreach ($d in $parts) {
+    if (-not $d -or $d -match '\\PowerShell\\|microsoft\.powershell_') { continue }
+    $key = $d.TrimEnd('\').ToLowerInvariant()
+    if ($seen.ContainsKey($key)) { continue }
+    $seen[$key] = $true
+    $clean += $d
+  }
+  $env:PSModulePath = $clean -join ';'
+  Get-Module | Where-Object { $_.Path -and $_.Name -like 'Microsoft.PowerShell.*' -and
+    -not $_.Path.StartsWith($PSHOME, [StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+}
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $OutDir) { $OutDir = Join-Path $root 'dist' }
 $OutDir = [IO.Path]::GetFullPath($OutDir)
@@ -57,7 +80,10 @@ try {
 }
 Remove-Item -LiteralPath $stage -Recurse -Force
 
-$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = [Security.Cryptography.SHA256]::Create()
+$stream = [IO.File]::OpenRead($zip)
+try { $hash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+finally { $stream.Dispose(); $sha.Dispose() }
 # sha256sum format: "<hash>  <file>", LF.
 [IO.File]::WriteAllText((Join-Path $OutDir 'SHA256SUMS'), "$hash  $name`n", (New-Object Text.UTF8Encoding $false))
 Write-Host "$name ($($files.Count) files)"

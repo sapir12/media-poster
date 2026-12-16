@@ -32,7 +32,9 @@ jobs:
         run: |
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: npm ci
-      - run: npm test
+      - name: npm test
+        shell: pwsh
+        run: npm test
       - run: npm run check
       # Same script as a local build: npm ci --omit=dev in a staging folder, zip, SHA256SUMS.
       - name: Pack

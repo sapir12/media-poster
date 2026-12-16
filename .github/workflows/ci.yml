@@ -28,5 +28,7 @@ jobs:
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - run: ffmpeg -version
       - run: npm ci
-      - run: npm test
+      - name: npm test
+        shell: pwsh
+        run: npm test
       - run: npm run check

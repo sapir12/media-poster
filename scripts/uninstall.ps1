@@ -27,6 +27,30 @@ $mediaPosterUninstallOk = & {
   param($P, $ScriptDir)
   Set-StrictMode -Version 2.0
   $ErrorActionPreference = 'Stop'
+  # Windows PowerShell 5.x started from a PowerShell 7 process (CI shell, Windows Terminal, a tool) inherits
+  # PowerShell 7's PSModulePath and then loads 7's modules: Get-FileHash, CIM and task cmdlets go missing.
+  # So this process gets the module path a fresh 5.1 would have; the old value is restored at the end.
+  $savedModulePath = $env:PSModulePath
+  if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $parts = @()
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    if ($docs) { $parts += (Join-Path $docs 'WindowsPowerShell\Modules') }
+    $machine = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    if ($machine) { $parts += ([Environment]::ExpandEnvironmentVariables($machine) -split ';') }
+    $parts += (Join-Path $PSHOME 'Modules')
+    $seen = @{}
+    $clean = @()
+    foreach ($d in $parts) {
+      if (-not $d -or $d -match '\\PowerShell\\|microsoft\.powershell_') { continue }
+      $key = $d.TrimEnd('\').ToLowerInvariant()
+      if ($seen.ContainsKey($key)) { continue }
+      $seen[$key] = $true
+      $clean += $d
+    }
+    $env:PSModulePath = $clean -join ';'
+    Get-Module | Where-Object { $_.Path -and $_.Name -like 'Microsoft.PowerShell.*' -and
+      -not $_.Path.StartsWith($PSHOME, [StringComparison]::OrdinalIgnoreCase) } | Remove-Module -Force
+  }
 
   $TASKS = @('Media Poster - serve', 'Media Poster - plan', 'Media Poster - publish', 'Media Poster - refresh-tokens')
 
@@ -203,6 +227,8 @@ $mediaPosterUninstallOk = & {
     Write-Host ''
     Write-Host ('Media Poster uninstall stopped: ' + $_.Exception.Message) -ForegroundColor Red
     return $false
+  } finally {
+    $env:PSModulePath = $savedModulePath
   }
 } $PSBoundParameters $PSScriptRoot
 
