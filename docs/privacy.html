@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy Policy - Media Poster</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
+a { color: #0645ad; word-break: break-word; }
+code { background: #f2f2f2; padding: 0 .2em; }
+</style>
+</head>
+<body>
+<h1>Privacy Policy for Media Poster</h1>
+<p>Effective date: 2026-12-17</p>
+
+<p>Media Poster (<a href="https://github.com/sapir12/media-poster">https://github.com/sapir12/media-poster</a>) is a Windows app that each user installs and runs on their own PC.
+It posts photos and videos from folders on that PC to Instagram and YouTube accounts that the user owns or manages.</p>
+
+<h2>YouTube API Services</h2>
+<p>Media Poster uses YouTube API Services. By using Media Poster you agree to the YouTube Terms of Service:
+<a href="https://www.youtube.com/t/terms">https://www.youtube.com/t/terms</a></p>
+<p>Google Privacy Policy: <a href="https://policies.google.com/privacy">https://policies.google.com/privacy</a>
+(also <a href="http://www.google.com/policies/privacy">http://www.google.com/policies/privacy</a>)</p>
+
+<h2>What data the app accesses</h2>
+<ul>
+<li>From your Google account, with your consent (scopes <code>youtube.upload</code> and <code>youtube.readonly</code>):
+your channel ID, channel title and uploads playlist; the titles and dates of your latest uploads
+(only to confirm that a post went through after a crash). The app uploads the videos you choose,
+with the title, description, tags and privacy setting you choose, and sets their thumbnails.</li>
+<li>From Instagram, with a token you create in your own Meta app: your Instagram user ID and username,
+your daily publishing limit, and the ID, caption, time and link of your latest posts (to confirm a post).
+The app publishes the posts you choose to your own Instagram account.</li>
+<li>The media files and texts you put in the app's folders.</li>
+</ul>
+
+<h2>Where the data is kept</h2>
+<ul>
+<li>Everything stays on the PC that runs the app: settings, the post database, and the access tokens
+(in a file readable only by your Windows user).</li>
+<li>There is no server of ours. Nothing is sent to us. The app sends data only to Google (YouTube) and Meta (Instagram),
+only to post the media you chose and to read the items listed above.</li>
+<li>To post to Instagram, the app makes each file reachable for Meta at a random one-time address
+through a Cloudflare tunnel for up to 2 hours (or until Meta has fetched it).</li>
+<li>No data is sold, shared with others, used for ads, or used to train AI models.</li>
+<li>No cookies are set except one login cookie for the app's own page on your PC.</li>
+</ul>
+
+<h2>Google user data</h2>
+<p>Media Poster's use and transfer to any other app of information received from Google APIs will adhere
+to the Google API Services User Data Policy, including the Limited Use requirements:
+<a href="https://developers.google.com/terms/api-services-user-data-policy">https://developers.google.com/terms/api-services-user-data-policy</a></p>
+
+<h2>How to remove access and data</h2>
+<ul>
+<li>Remove the app's access to your Google account at any time:
+<a href="https://security.google.com/settings/security/permissions">https://security.google.com/settings/security/permissions</a></li>
+<li>Remove Instagram access: delete or reset the access token in your own Meta app
+(<a href="https://developers.facebook.com/apps/">https://developers.facebook.com/apps/</a>), or remove the app in Instagram
+under Settings → Website permissions → Apps and websites.</li>
+<li>In the app: Accounts → Disconnect removes the saved token for that account.</li>
+<li>Uninstall Media Poster and answer yes to "delete settings and data" to delete all stored data.</li>
+<li>After you revoke access in Google, the app's next YouTube call fails and the app marks the
+connection invalid. Accounts → Disconnect then deletes the stored token, channel ID and title.
+Do this within 30 days of revoking.</li>
+</ul>
+
+<h2>Contact</h2>
+<p>Questions about this policy: open an issue at
+<a href="https://github.com/sapir12/media-poster/issues">https://github.com/sapir12/media-poster/issues</a></p>
+</body>
+</html>
