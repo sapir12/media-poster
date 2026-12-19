@@ -5,6 +5,7 @@ import { parseGroupName } from '../plan/names.ts';
 import { naturalCompare } from '../plan/natural.ts';
 import { configPath, storyVideoSeconds } from '../plan/plan.ts';
 import { PLATFORMS, type Platform, type PostRow, type Store } from '../store/store.ts';
+import { shownError } from '../shared/shownError.ts';
 import { HttpError } from './http.ts';
 import { offReason } from './offReason.ts';
 import type { GroupFiles, LibraryGroup, LibraryProfile, PlatformState } from './types.ts';
@@ -33,7 +34,7 @@ function platformStates(rows: PostRow[]): Record<Platform, PlatformState | null>
   const out = {} as Record<Platform, PlatformState | null>;
   for (const p of PLATFORMS) {
     const r = rows.find((x) => x.platform === p);
-    out[p] = r ? { state: r.state, error: r.error, paused: r.paused === 1 } : null;
+    out[p] = r ? { state: r.state, error: shownError(r.state, r.error), paused: r.paused === 1, url: r.url } : null;
   }
   return out;
 }

@@ -89,6 +89,7 @@ textarea.input { resize: vertical; }
 .toast.show { display: block; }
 .toast-bad { background: var(--bad); }
 .off-reason { color: var(--muted); font-size: 0.8rem; margin: 0; }
+.post-link { font-size: 0.8rem; margin: 0; overflow-wrap: anywhere; }
 
 .wizard h2 { margin-block-start: 1rem; }
 .steps { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; list-style: none; padding: 0; margin: 0 0 0.5rem; font-size: 0.9rem; }

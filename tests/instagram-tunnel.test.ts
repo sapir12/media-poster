@@ -27,7 +27,7 @@ test('tunnel did not start: not an attempt, slot open, back-off 30 min (one warn
   const b = activeBackoff(f.settings.paths.data, new Date(f.clock.t))!;
   assert.equal(Date.parse(b.until) - f.clock.t, 30 * MIN);
   const [view] = queueViews(f.settings.paths.media, f.store, f.real, f.clock.t, TZ);
-  assert.equal(view.groups[0].error, NO_START, 'the Queue page shows the reason');
+  assert.equal(view.groups[0].error, null, 'a tunnel hold is not final: Log only (DESIGN §12)');
 
   for (let i = 0; i < 3; i++) {
     f.clock.t += 5 * MIN;

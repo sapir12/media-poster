@@ -13,6 +13,8 @@ export interface PlatformState {
   state: State;
   error: string | null;
   paused: boolean;
+  // Post link once published; null before.
+  url: string | null;
 }
 
 export interface LibraryGroup {

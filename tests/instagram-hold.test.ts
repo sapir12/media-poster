@@ -26,6 +26,7 @@ for (const [kind, code] of [['instagram', 190], ['unified', 102]] as [IgKind, nu
     assert.ok(igSecret(f.settings.paths.data, 'cooking')!.invalid_since, 'token marked invalid');
     const [view] = queueViews(f.settings.paths.media, f.store, f.real, f.clock.t, TZ);
     assert.equal(view.blocked, INVALID_TEXT);
+    assert.equal(view.groups.find((g) => g.id === B)!.error, null, 'the hold shows as the red line, not on the row (DESIGN §12)');
 
     const calls = f.graph.requests.length;
     for (let i = 0; i < 5; i++) {

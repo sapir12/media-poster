@@ -1,7 +1,9 @@
 import { h } from '../dom.ts';
 import { ltrText } from '../bidi.ts';
+import { postLink, postUrl } from '../links.ts';
 import { lang, t, tf, type Key } from '../i18n.ts';
 import { translateMessage } from '../messages.ts';
+import { shownError } from '../../../shared/shownError.ts';
 import type { PlatformState } from '../../types.ts';
 
 const TONE: Record<string, string> = {
@@ -13,10 +15,13 @@ export function stateCell(s: PlatformState | null, offReason: string | null): HT
     return h('div', { class: 'state' }, h('span', { class: 'chip chip-off' }, t('state.off')),
       offReason ? h('p', { class: 'off-reason', dir: 'auto' }, translateMessage(lang(), offReason)) : null);
   }
+  const url = s.state === 'published' ? postUrl(s.url) : null;
+  const error = shownError(s.state, s.error);
   return h('div', { class: 'state' },
     h('span', { class: `chip chip-${TONE[s.state] ?? 'off'}` }, t(`state.${s.state}` as Key)),
+    url ? h('p', { class: 'post-link' }, postLink(url)) : null,
     s.paused ? h('span', { class: 'chip chip-off' }, t('state.paused')) : null,
-    s.error ? h('p', { class: 'state-error', dir: 'auto' }, s.error) : null);
+    error ? h('p', { class: 'state-error', dir: 'auto' }, error) : null);
 }
 
 export function errorCell(error: string | null): HTMLElement {

@@ -98,7 +98,7 @@ function row(page: Page, v: QueueView, g: QueueEntry, i: number): HTMLElement {
   const tr = h('tr', { class: 'queue-row', draggable: 'true' },
     h('td', { class: 'grip', 'aria-hidden': 'true' }, '⋮⋮'),
     h('td', { class: 'folder-cell' }, folderEl(g.folder ?? g.id), storyVideoNote(g.storyVideoSeconds)),
-    h('td', null, stateCell({ state: g.state, error: g.error, paused: g.paused }, null)),
+    h('td', null, stateCell({ state: g.state, error: g.error, paused: g.paused, url: null }, null)),
     h('td', null, tf('queue.triesOf', { n: g.attempts, max: page.list.retries })),
     h('td', null, g.at ? timeEl(g.at) : h('span', { class: 'hint' }, t('queue.notPosting'))),
     actions(page, v, g, i));

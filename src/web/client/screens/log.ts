@@ -2,6 +2,7 @@ import { get } from '../api.ts';
 import { folderEl } from '../bidi.ts';
 import { clear, h } from '../dom.ts';
 import { lang, t, type Key } from '../i18n.ts';
+import { linkify } from '../links.ts';
 import { translateMessage } from '../messages.ts';
 import { field, loading, select } from '../ui.ts';
 import type { ProfileEntry } from '../../types.ts';
@@ -24,7 +25,7 @@ function table(rows: EventRow[]): HTMLElement {
       h('td', null, r.group_id ? folderEl(r.group_id) : ''),
       h('td', null, r.platform ? t(`platform.${r.platform}` as Key) : ''),
       h('td', null, t(`level.${r.level}` as Key)),
-      h('td', { dir: 'auto' }, translateMessage(lang(), r.message))))));
+      h('td', { dir: 'auto' }, linkify(translateMessage(lang(), r.message)))))));
 }
 
 export async function logScreen(main: HTMLElement): Promise<void> {

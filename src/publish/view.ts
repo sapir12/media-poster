@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import type { Slots } from '../config/profile.ts';
 import { storyVideoSeconds } from '../plan/plan.ts';
+import { shownError } from '../shared/shownError.ts';
 import type { Registry } from '../platforms/platform.ts';
 import { slotHistory } from '../store/posts.ts';
 import { PLATFORMS, type Platform, type PostRow, type State, type Store } from '../store/store.ts';
@@ -15,6 +16,7 @@ export interface QueueEntry {
   folder: string | null;
   state: State;
   attempts: number;
+  // Final errors only (DESIGN §12); a non-final error is in the Log.
   error: string | null;
   paused: boolean;
   // Expected post time if nothing fails; null when the group will not post as things are.
@@ -71,7 +73,7 @@ export function queueViews(media: string, store: Store, adapters: Registry, nowM
           const folder = folders.get(r.group_id) ?? null;
           return {
             id: r.group_id, folder, state: r.state, attempts: r.attempts,
-            error: r.error, paused: r.paused === 1, at: i >= 0 ? (at[i] ?? null) : null,
+            error: shownError(r.state, r.error), paused: r.paused === 1, at: i >= 0 ? (at[i] ?? null) : null,
             storyVideoSeconds: platform === 'instagram' && folder ? storyVideoSeconds(join(p.dir, folder)) : null,
           };
         }),

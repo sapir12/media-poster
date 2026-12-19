@@ -67,7 +67,7 @@ test('retry: failed → pending with attempts 0; other states refused', async (t
 });
 
 test('post now: refused under the lock; otherwise posts that group once', async (t) => {
-  const { s, fake, base } = await setup(t);
+  const { s, fake, ig, base } = await setup(t);
   const lock = acquireLock(join(s.home, 'data'), new Date())!;
   const refused = await s.api('POST', `${base}/${B}/post-now`);
   assert.deepEqual([refused.status, refused.json.code], [409, 'publishBusy']);
@@ -82,6 +82,11 @@ test('post now: refused under the lock; otherwise posts that group once', async 
   assert.equal(fake.published('cooking', B, 'instagram'), 1);
   assert.equal(fake.published('cooking', A, 'instagram'), 0);
   assert.equal(s.web.ctx.store.getPost({ profile: 'cooking', groupId: B, platform: 'instagram' })?.state, 'published');
+  const url = s.web.ctx.store.getPost({ profile: 'cooking', groupId: B, platform: 'instagram' })?.url;
+  assert.ok(url);
+  assert.ok(!(await ig()).groups.some((g: { id: string }) => g.id === B), 'published groups leave the Queue page');
+  const lib = (await s.api('GET', '/api/library')).json[0].groups.find((g: { id: string }) => g.id === B);
+  assert.equal(lib.platforms.instagram.url, url, 'Library row carries the post link');
   assert.equal((await s.api('POST', `${base}/${B}/post-now`)).status, 404);
   await s.api('POST', `${base}/${A}/pause`, { paused: true });
   assert.equal((await s.api('POST', `${base}/${A}/post-now`)).json.code, 'paused');

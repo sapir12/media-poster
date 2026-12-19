@@ -31,6 +31,14 @@ export interface RuploadOptions {
 export const ruploadUrl = (base: string, containerId: string): string =>
   `${base.replace(/\/$/, '')}/ig-api-upload/${GRAPH_VERSION}/${containerId}`;
 
+// "Instagram upload failed (HTTP 500, ProcessingFailedError): Request processing failed".
+// The type is kept only if it is a plain name, so it cannot break the "(...)" the Log page reads.
+export function ruploadFailure(status: number, info?: { message?: unknown; type?: unknown }): string {
+  const type = typeof info?.type === 'string' && /^[A-Za-z0-9_.]{1,64}$/.test(info.type) ? info.type : null;
+  const message = typeof info?.message === 'string' && info.message.trim() ? info.message.trim() : 'no message';
+  return `Instagram upload failed (${['HTTP ' + status, type].filter(Boolean).join(', ')}): ${message}`;
+}
+
 export function rupload(o: RuploadOptions): Promise<void> {
   const url = new URL(ruploadUrl(o.base ?? RUPLOAD_BASE, o.containerId));
   const send = url.protocol === 'http:' ? httpRequest : httpsRequest;
@@ -53,15 +61,14 @@ export function rupload(o: RuploadOptions): Promise<void> {
       res.on('end', () => {
         const json = (() => {
           try {
-            return JSON.parse(body) as { success?: boolean; debug_info?: { message?: string; retriable?: boolean } };
+            return JSON.parse(body) as { success?: boolean; debug_info?: { message?: string; retriable?: boolean; type?: string } };
           } catch {
             return null;
           }
         })();
         if (res.statusCode === 200 && json?.success === true) return resolve();
         const status = res.statusCode ?? 0;
-        const text = json?.debug_info?.message ?? `HTTP ${status}`;
-        reject(new RuploadError(`Instagram upload failed: ${text}`, status >= 500 || json?.debug_info?.retriable === true));
+        reject(new RuploadError(ruploadFailure(status, json?.debug_info), status >= 500 || json?.debug_info?.retriable === true));
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));

@@ -11,6 +11,7 @@ import { parseGroupName } from '../plan/names.ts';
 import { planProfile } from '../plan/plan.ts';
 import type { Facts, Platform } from '../shared/rules.ts';
 import type { WebContext } from './context.ts';
+import { shownError } from '../shared/shownError.ts';
 import { HttpError } from './http.ts';
 import { existingDir } from './paths.ts';
 import type { ConfigPreview, SaveLine } from './types.ts';
@@ -99,5 +100,5 @@ export async function planLines(ctx: WebContext, p: LoadedProfile, ids: Set<stri
   const { settings, bytes } = ctx.load();
   const lines = await planProfile({ settings, settingsBytes: bytes, store: ctx.store, probe: ctx.probe }, p.dir);
   return lines.filter((l) => ids.has(l.group))
-    .map((l) => ({ group: l.group, platform: l.platform, state: l.state, error: l.error }));
+    .map((l) => ({ group: l.group, platform: l.platform, state: l.state, error: shownError(l.state, l.error) }));
 }

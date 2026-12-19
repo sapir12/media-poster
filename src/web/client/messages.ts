@@ -57,6 +57,7 @@ const RULES: [RegExp, Key][] = [
   [/^Instagram container is published but the post was not found yet$/, 'msg.igPublishedNotFound'],
   [/^tunnel did not start$/, 'msg.tunnelNoStart'],
   [/^tunnel failed \((.+)\); uploads that need it wait until ([^;]+)$/s, 'msg.tunnelWait'],
+  [/^Instagram upload failed \(([^)]+)\): (.+)$/s, 'msg.igUploadFailedAt'],
   [/^Instagram upload failed: (.+)$/s, 'msg.igUploadFailed'],
   [/^Instagram upload: network error \((.+)\)$/, 'msg.igUploadNetwork'],
   [/^Instagram upload state unknown$/, 'msg.igUploadUnknown'],
